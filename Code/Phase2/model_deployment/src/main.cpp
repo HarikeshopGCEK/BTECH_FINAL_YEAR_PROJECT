@@ -4,6 +4,7 @@
 #include <math.h>
 #include "linear_models.h"
 #include "soc_model_data.h"
+#include "esp_heap_caps.h"
 
 // ============================================================
 // ESP32-S3 EDGE AI BMS - INFERENCE / BENCH TEST FIRMWARE
@@ -61,6 +62,10 @@ static const bool SOC_NORMALIZATION_CONFIGURED = true;
 static constexpr uint8_t SOC_WINDOW = 12;
 static constexpr uint32_t SOC_SAMPLE_INTERVAL_MS = 10000;
 
+// Auto-stop: a running cycle ends by itself after 3 consecutive readings at or
+// below this pack voltage (3 cells x 3.0 V cut-off).
+#define AUTO_STOP_PACK_V 9.0f
+
 // SOH/RUL model lifecycle configuration
 // Issue ENDCYCLE in Serial Monitor after a discharge cycle has completed.
 // AGE is cycles since the first logged cycle, as in the notebook.
@@ -98,12 +103,14 @@ struct CycleStats
     uint32_t startMs = 0;
 } cycleStats;
 
-bool cycleActive = false;
+bool cycleActive = false; // true while a START ... STOP discharge cycle is running
+uint8_t lowVoltageCount = 0;
 String serialBuffer;
 
 #if __has_include("tensorflow/lite/micro/micro_interpreter.h")
 #include "tensorflow/lite/micro/micro_interpreter.h"
 #include "tensorflow/lite/micro/micro_mutable_op_resolver.h"
+#include "tensorflow/lite/micro/micro_error_reporter.h"
 #include "tensorflow/lite/schema/schema_generated.h"
 #else
 #error "TensorFlow Lite Micro headers not found. Check platformio.ini lib_deps."
@@ -111,13 +118,15 @@ String serialBuffer;
 
 // A compact arena for this small 2-layer MLP. Increase if AllocateTensors fails.
 constexpr int kTensorArenaSize = 48 * 1024;
-alignas(16) uint8_t tensorArena[kTensorArenaSize];
+uint8_t *tensorArenaRaw = nullptr;
+uint8_t *tensorArena = nullptr;
 const tflite::Model *socModel = nullptr;
 tflite::MicroInterpreter *socInterpreter = nullptr;
 TfLiteTensor *socInput = nullptr;
 TfLiteTensor *socOutput = nullptr;
 bool socModelReady = false;
 tflite::MicroMutableOpResolver<8> resolver;
+tflite::MicroErrorReporter socErrorReporter;
 
 uint16_t adcAveraged(uint8_t pin)
 {
@@ -168,14 +177,50 @@ bool initINA226()
 
 bool initSocModel()
 {
-    // Register operators required by the SOC model
+    Serial.println("[SOC] Initializing TensorFlow Lite...");
+
+    // 1. Allocate aligned tensor arena in ESP32 internal RAM
+    if (tensorArena == nullptr)
+    {
+        const size_t freeHeap =
+            heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+
+        const size_t largestBlock =
+            heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+
+        Serial.printf("[SOC] Internal free heap: %u bytes\n",
+                      (unsigned)freeHeap);
+        Serial.printf("[SOC] Largest free block: %u bytes\n",
+                      (unsigned)largestBlock);
+
+        tensorArenaRaw = (uint8_t *)heap_caps_malloc(
+            kTensorArenaSize + 16,
+            MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+
+        if (tensorArenaRaw == nullptr)
+        {
+            Serial.println("[SOC] ERROR: Tensor arena allocation failed.");
+            return false;
+        }
+
+        // Align the usable arena to 16 bytes
+        uintptr_t alignedAddress =
+            ((uintptr_t)tensorArenaRaw + 15U) & ~((uintptr_t)15U);
+
+        tensorArena = (uint8_t *)alignedAddress;
+
+        Serial.printf("[SOC] Tensor arena allocated: %d bytes\n",
+                      kTensorArenaSize);
+    }
+
+    // 2. Register model operators
     resolver.AddFullyConnected();
     resolver.AddRelu();
     resolver.AddReshape();
     resolver.AddQuantize();
     resolver.AddDequantize();
 
-    // Load embedded TensorFlow Lite model
+    // 3. Load model
     socModel = tflite::GetModel(soc_model_data);
 
     if (socModel == nullptr)
@@ -187,27 +232,32 @@ bool initSocModel()
     Serial.printf("[SOC] Model schema version: %d\n",
                   socModel->version());
 
-    // Create interpreter using the constructor supported
-    // by TensorFlowLite_ESP32.
+    // 4. Create interpreter
     static tflite::MicroInterpreter staticInterpreter(
         socModel,
         resolver,
         tensorArena,
         kTensorArenaSize,
-        nullptr,
+        &socErrorReporter,
         nullptr,
         nullptr);
 
     socInterpreter = &staticInterpreter;
 
-    // Allocate memory for tensors
-    if (socInterpreter->AllocateTensors() != kTfLiteOk)
+    Serial.println("[SOC] Interpreter created.");
+
+    // 5. Allocate tensors
+    TfLiteStatus status = socInterpreter->AllocateTensors();
+
+    if (status != kTfLiteOk)
     {
         Serial.println("[SOC] ERROR: AllocateTensors failed.");
         return false;
     }
 
-    // Get input and output tensors
+    Serial.println("[SOC] Tensors allocated.");
+
+    // 6. Obtain tensors
     socInput = socInterpreter->input(0);
     socOutput = socInterpreter->output(0);
 
@@ -217,19 +267,13 @@ bool initSocModel()
         return false;
     }
 
-    Serial.printf("[SOC] Input bytes: %d | Type: %d | Scale: %.8f | Zero: %d\n",
-                  socInput->bytes,
-                  socInput->type,
-                  socInput->params.scale,
-                  socInput->params.zero_point);
+    Serial.printf("[SOC] Input bytes: %d | Type: %d\n",
+                  socInput->bytes, socInput->type);
 
-    Serial.printf("[SOC] Output bytes: %d | Type: %d | Scale: %.8f | Zero: %d\n",
-                  socOutput->bytes,
-                  socOutput->type,
-                  socOutput->params.scale,
-                  socOutput->params.zero_point);
+    Serial.printf("[SOC] Output bytes: %d | Type: %d\n",
+                  socOutput->bytes, socOutput->type);
 
-    // Validate model input/output
+    // 7. Validate model tensors
     if (socInput->bytes != 36 || socOutput->bytes < 1)
     {
         Serial.println("[SOC] ERROR: Unexpected tensor dimensions.");
@@ -339,11 +383,7 @@ bool runSocInference(float &prediction)
 void addToCycleStats(const Sample &s)
 {
     if (!cycleActive)
-    {
-        cycleActive = true;
-        cycleStats = CycleStats();
-        cycleStats.startMs = millis();
-    }
+        return; // statistics are collected only between START and STOP
     cycleStats.maxV = fmaxf(cycleStats.maxV, s.packV);
     cycleStats.minV = fminf(cycleStats.minV, s.packV);
     cycleStats.sumV += s.packV;
@@ -355,9 +395,15 @@ void addToCycleStats(const Sample &s)
 
 void runCycleModels()
 {
-    if (!cycleActive || cycleStats.samples < 3)
+    if (!cycleActive)
     {
-        Serial.println("[CYCLE] Not enough samples. Collect at least 3 samples first.");
+        Serial.println("[CYCLE] No cycle running. Type START first.");
+        return;
+    }
+    if (cycleStats.samples < 3)
+    {
+        Serial.println("[CYCLE] Stopped with fewer than 3 samples (need 30 s). Cycle discarded.");
+        cycleActive = false;
         return;
     }
 
@@ -430,13 +476,31 @@ void runCycleModels()
     cycleActive = false;
 }
 
+void startCycle()
+{
+    if (cycleActive)
+    {
+        Serial.println("[CYCLE] Already running. Type STOP to finish it first.");
+        return;
+    }
+    cycleStats = CycleStats();
+    cycleStats.startMs = millis();
+    cycleActive = true;
+    lowVoltageCount = 0;
+    Serial.printf("[CYCLE] STARTED (cycle age %lu). Run the discharge, then type STOP.\n",
+                  (unsigned long)cycleAge);
+}
+
 void printHelp()
 {
     Serial.println("\n--- EDGE AI BMS COMMANDS ---");
     Serial.println("HELP       - show commands");
     Serial.println("INFO       - model/tensor and sensor status");
     Serial.println("SAMPLE     - take one sensor reading now");
-    Serial.println("ENDCYCLE   - run SOH + RUL using accumulated cycle statistics");
+    Serial.println("START      - begin a discharge cycle (clears cycle statistics)");
+    Serial.println("STOP       - end the cycle and run SOH + RUL (also auto-stops at cut-off)");
+    Serial.println("ENDCYCLE   - same as STOP");
+    Serial.println("STATUS     - show whether a cycle is running and for how long");
     Serial.println("SETAGE n   - set cycle age (cycles since first logged cycle)");
     Serial.println("SETSOH x   - set previous measured SOH fraction, e.g. SETSOH 0.96");
     Serial.println("RESET      - clear SOC window and cycle statistics");
@@ -498,8 +562,20 @@ void processCommand(String cmd)
             Serial.println("[SOC] Need 12 samples and a ready model.");
         }
     }
-    else if (upper == "ENDCYCLE")
+    else if (upper == "START")
+        startCycle();
+    else if (upper == "STOP" || upper == "ENDCYCLE")
         runCycleModels();
+    else if (upper == "STATUS")
+    {
+        if (cycleActive)
+            Serial.printf("[CYCLE] RUNNING | %lu s | %lu samples | age %lu\n",
+                          (unsigned long)((millis() - cycleStats.startMs) / 1000),
+                          (unsigned long)cycleStats.samples, (unsigned long)cycleAge);
+        else
+            Serial.printf("[CYCLE] IDLE | age %lu | previous SOH %.4f\n",
+                          (unsigned long)cycleAge, sohPrevious);
+    }
     else if (upper.startsWith("SETAGE "))
     {
         cycleAge = (uint32_t)cmd.substring(7).toInt();
@@ -577,8 +653,18 @@ void loop()
         pushSocSample(s);
         addToCycleStats(s);
 
-        Serial.printf("[SENSOR] V=%.4f V, I=%.4f A, T=%.2f C | SOC window=%u/12\n",
-                      s.packV, s.currentA, s.tempC, socCount);
+        Serial.printf("[SENSOR] V=%.4f V, I=%.4f A, T=%.2f C | SOC window=%u/12 | cycle %s\n",
+                      s.packV, s.currentA, s.tempC, socCount, cycleActive ? "RUNNING" : "idle");
+
+        if (cycleActive)
+        {
+            lowVoltageCount = (s.packV <= AUTO_STOP_PACK_V) ? lowVoltageCount + 1 : 0;
+            if (lowVoltageCount >= 3)
+            {
+                Serial.println("[CYCLE] Cut-off voltage reached - stopping automatically.");
+                runCycleModels();
+            }
+        }
 
         if (socCount == SOC_WINDOW && SOC_NORMALIZATION_CONFIGURED)
         {
