@@ -14,3 +14,14 @@
 **/*.npz
 # Ignore Python cache files
 __pycache__/
+
+# Local environment and Firebase credentials
+.env*
+**/.env*
+!.env.example
+**/.env.example
+google-services.json
+**/google-services.json
+**/GoogleService-Info.plist
+firebase_env.generated.h
+**/firebase_env.generated.h

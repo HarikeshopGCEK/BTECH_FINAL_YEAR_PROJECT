@@ -1,0 +1,6 @@
+#!/home/harikesh/Desktop/BTECH_FINAL_YEAR_PROJECT/env/bin/python3.11
+import sys
+from ajsonrpc.scripts.server import main
+if __name__ == '__main__':
+    sys.argv[0] = sys.argv[0].removesuffix('.exe')
+    sys.exit(main())

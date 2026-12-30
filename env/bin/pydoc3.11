@@ -1,0 +1,5 @@
+#!/home/harikesh/Desktop/BTECH_FINAL_YEAR_PROJECT/env/bin/python3.11
+
+import pydoc
+if __name__ == '__main__':
+    pydoc.cli()

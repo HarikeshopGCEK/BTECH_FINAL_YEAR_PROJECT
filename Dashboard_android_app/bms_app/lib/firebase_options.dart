@@ -1,20 +1,27 @@
-// Firebase configuration for SmartBMS (`smart-bms-e774d`).
-// Both Web and Android options are populated.
+// Firebase configuration loaded from the ignored .env.local file.
 
 import 'package:firebase_core/firebase_core.dart' show FirebaseOptions;
+import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:flutter/foundation.dart'
     show defaultTargetPlatform, kIsWeb, TargetPlatform;
 
 class DefaultFirebaseOptions {
-  static const String _placeholder = 'YOUR_FIREBASE_PROJECT_ID';
-
   static bool get isConfigured {
-    if (kIsWeb) {
-      return web.projectId != _placeholder &&
-          web.apiKey != 'YOUR_WEB_API_KEY';
-    }
-    return android.projectId != _placeholder &&
-        android.apiKey != 'YOUR_ANDROID_API_KEY';
+    final apiKey = kIsWeb
+        ? dotenv.env['FIREBASE_WEB_API_KEY']
+        : dotenv.env['FIREBASE_ANDROID_API_KEY'];
+    final projectId = dotenv.env['FIREBASE_PROJECT_ID'];
+    final appId = kIsWeb
+        ? dotenv.env['FIREBASE_WEB_APP_ID']
+        : dotenv.env['FIREBASE_ANDROID_APP_ID'];
+
+    return apiKey != null &&
+        apiKey.isNotEmpty &&
+        !apiKey.startsWith('YOUR_') &&
+        projectId != null &&
+        projectId.isNotEmpty &&
+        appId != null &&
+        appId.isNotEmpty;
   }
 
   static FirebaseOptions get currentPlatform {
@@ -33,30 +40,30 @@ class DefaultFirebaseOptions {
     }
   }
 
-  static const FirebaseOptions web = FirebaseOptions(
-    apiKey: 'AIzaSyCg4xVs0iL5Vrf36e5HNPf5BFx-EMNy82Q',
-    appId: '1:193461205881:web:76b8ccf5b947ef55740da8',
-    messagingSenderId: '193461205881',
-    projectId: 'smart-bms-e774d',
-    authDomain: 'smart-bms-e774d.firebaseapp.com',
-    storageBucket: 'smart-bms-e774d.firebasestorage.app',
-    measurementId: 'G-V0JYJWX19V',
-  );
+  static FirebaseOptions get web => FirebaseOptions(
+        apiKey: dotenv.env['FIREBASE_WEB_API_KEY'] ?? '',
+        appId: dotenv.env['FIREBASE_WEB_APP_ID'] ?? '',
+        messagingSenderId: dotenv.env['FIREBASE_MESSAGING_SENDER_ID'] ?? '',
+        projectId: dotenv.env['FIREBASE_PROJECT_ID'] ?? '',
+        authDomain: dotenv.env['FIREBASE_AUTH_DOMAIN'] ?? '',
+        storageBucket: dotenv.env['FIREBASE_STORAGE_BUCKET'] ?? '',
+        measurementId: dotenv.env['FIREBASE_MEASUREMENT_ID'],
+      );
 
-  static const FirebaseOptions android = FirebaseOptions(
-    apiKey: 'AIzaSyCYmP-WUxxLScZQtTqW3wSAI7vPY2SHBPw',
-    appId: '1:193461205881:android:b965f21a086c95d7740da8',
-    messagingSenderId: '193461205881',
-    projectId: 'smart-bms-e774d',
-    storageBucket: 'smart-bms-e774d.firebasestorage.app',
-  );
+  static FirebaseOptions get android => FirebaseOptions(
+        apiKey: dotenv.env['FIREBASE_ANDROID_API_KEY'] ?? '',
+        appId: dotenv.env['FIREBASE_ANDROID_APP_ID'] ?? '',
+        messagingSenderId: dotenv.env['FIREBASE_MESSAGING_SENDER_ID'] ?? '',
+        projectId: dotenv.env['FIREBASE_PROJECT_ID'] ?? '',
+        storageBucket: dotenv.env['FIREBASE_STORAGE_BUCKET'] ?? '',
+      );
 
-  static const FirebaseOptions ios = FirebaseOptions(
-    apiKey: 'YOUR_IOS_API_KEY',
-    appId: '1:193461205881:ios:0000000000000000',
-    messagingSenderId: '193461205881',
-    projectId: _placeholder,
-    storageBucket: 'smart-bms-e774d.firebasestorage.app',
-    iosBundleId: 'com.example.bmsApp',
-  );
+  static FirebaseOptions get ios => FirebaseOptions(
+        apiKey: dotenv.env['FIREBASE_IOS_API_KEY'] ?? '',
+        appId: dotenv.env['FIREBASE_IOS_APP_ID'] ?? '',
+        messagingSenderId: dotenv.env['FIREBASE_MESSAGING_SENDER_ID'] ?? '',
+        projectId: dotenv.env['FIREBASE_PROJECT_ID'] ?? '',
+        storageBucket: dotenv.env['FIREBASE_STORAGE_BUCKET'] ?? '',
+        iosBundleId: 'com.example.bmsApp',
+      );
 }

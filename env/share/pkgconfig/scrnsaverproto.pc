@@ -1,0 +1,7 @@
+prefix=/home/harikesh/Desktop/BTECH_FINAL_YEAR_PROJECT/env
+includedir=${prefix}/include
+
+Name: ScrnSaverProto
+Description: ScrnSaver extension headers
+Version: 1.2.3
+Cflags: -I${includedir}

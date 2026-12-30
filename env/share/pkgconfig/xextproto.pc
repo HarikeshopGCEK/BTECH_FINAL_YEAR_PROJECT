@@ -1,0 +1,7 @@
+prefix=/home/harikesh/Desktop/BTECH_FINAL_YEAR_PROJECT/env
+includedir=${prefix}/include
+
+Name: XExtProto
+Description: XExt extension headers
+Version: 7.3.0
+Cflags: -I${includedir}

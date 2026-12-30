@@ -1,0 +1,7 @@
+prefix=/home/harikesh/Desktop/BTECH_FINAL_YEAR_PROJECT/env
+includedir=${prefix}/include
+
+Name: DamageProto
+Description: Damage extension headers
+Version: 1.2.1
+Cflags: -I${includedir}

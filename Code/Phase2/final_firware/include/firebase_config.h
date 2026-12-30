@@ -1,27 +1,24 @@
 #pragma once
 
 // =============================================================================
-// Wi-Fi & Firebase Project Configuration (Hardcoded for bench deployment)
-// Replace placeholder strings below once your Firebase project is created.
+// Wi-Fi & Firebase Project Configuration
+// Replace the placeholders before bench deployment. For local development,
+// keep real credentials outside version control and later migrate them to Preferences.h.
 // =============================================================================
 
-#define WIFI_SSID "SREEHARI"
-#define WIFI_PASSWORD "447643899"
+#define WIFI_SSID "YOUR_WIFI_SSID"
+#define WIFI_PASSWORD "YOUR_WIFI_PASSWORD"
 
-// Firebase Project Settings -> General -> Web API Key & Project ID
-#define FIREBASE_API_KEY "AIzaSyCg4xVs0iL5Vrf36e5HNPf5BFx-EMNy82Q"
-#define FIREBASE_PROJECT_ID "smart-bms-e774d"
+#define FIREBASE_API_KEY "YOUR_FIREBASE_API_KEY"
+#define FIREBASE_PROJECT_ID "YOUR_FIREBASE_PROJECT_ID"
 
-// Firestore document ID under `devices/{deviceId}` (must match Android Settings)
 #define BMS_DEVICE_ID "ups-bms-01"
 #define BMS_DEVICE_NAME "UPS SmartBMS-01"
 #define BMS_CHEMISTRY "Li-ion 3S"
 #define BMS_PACK_CAPACITY_AH 2.2f
 
-// Dedicated Firebase Auth Email/Password user created for this ESP32-S3 device
-// (its UID should match `deviceUid` on `devices/{deviceId}` for firestore.rules)
-#define FIREBASE_DEVICE_EMAIL "device01@bms.local"
-#define FIREBASE_DEVICE_PASSWORD "password1"
+#define FIREBASE_DEVICE_EMAIL "YOUR_DEVICE_EMAIL"
+#define FIREBASE_DEVICE_PASSWORD "CHANGE_ME_DEVICE_PASSWORD"
 
 // Sync cadences (keep >= 10s to stay well within Firestore free-tier quota)
 #define LIVE_PATCH_INTERVAL_MS 10000UL
