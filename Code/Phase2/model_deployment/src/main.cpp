@@ -62,31 +62,25 @@ static const bool SOC_NORMALIZATION_CONFIGURED = true;
 static constexpr uint8_t SOC_WINDOW = 12;
 static constexpr uint32_t SOC_SAMPLE_INTERVAL_MS = 10000;
 
-// Auto-stop: a running cycle ends by itself after 3 consecutive readings at or
-// below this pack voltage (3 cells x 3.0 V cut-off).
-#define AUTO_STOP_PACK_V 9.0f
-
-// SOH/RUL model lifecycle configuration
-// Issue ENDCYCLE in Serial Monitor after a discharge cycle has completed.
-// AGE is cycles since the first logged cycle, as in the notebook.
-static float sohPrevious = 1.0f; // first-cycle prior; re-anchor with measured SOH
+// Per-cell SOH/RUL lifecycle state. All three cells share cycle age.
 static uint32_t cycleAge = 0;
-static float earlyVoltageBaseline = NAN;
-static float sohHistory[5] = {1, 1, 1, 1, 1};
-static uint8_t sohHistoryCount = 0;
-static float sohAtTenCyclesAgo = NAN;
-static uint32_t lastSlopeAge = 0;
+static float sohPrevious[3] = {1.0f, 1.0f, 1.0f};
+static float earlyVoltageBaseline[3] = {NAN, NAN, NAN};
+static float sohHistory[3][5] = {{1,1,1,1,1},{1,1,1,1,1},{1,1,1,1,1}};
+static uint8_t sohHistoryCount[3] = {0,0,0};
+static float sohAtTenCyclesAgo[3] = {NAN, NAN, NAN};
 
 INA226 ina(INA226_I2C_ADDR);
 bool inaReady = false;
 
 struct Sample
 {
+    float cellV[3];
+    float currentA; // same series current flows through all cells
+    float tempC[3];
     float packV;
-    float currentA; // discharge is negative, matching NASA convention
-    float tempC;
 };
-Sample socWindow[SOC_WINDOW];
+Sample socWindow[3][SOC_WINDOW];
 uint8_t socCount = 0;
 uint8_t socWriteIndex = 0;
 uint32_t lastSocSampleMs = 0;
@@ -100,10 +94,10 @@ struct CycleStats
     float sumTemp = 0;
     float maxTemp = -1e6f;
     uint32_t samples = 0;
-    uint32_t startMs = 0;
-} cycleStats;
-
-bool cycleActive = false; // true while a START ... STOP discharge cycle is running
+};
+CycleStats cycleStats[3];
+uint32_t cycleStartMs = 0;
+bool cycleActive = false;
 uint8_t lowVoltageCount = 0;
 String serialBuffer;
 
@@ -229,8 +223,8 @@ bool initSocModel()
         return false;
     }
 
-    Serial.printf("[SOC] Model schema version: %d\n",
-                  socModel->version());
+    Serial.printf("[SOC] Model schema version: %lu\n",
+                  (unsigned long)socModel->version());
 
     // 4. Create interpreter
     static tflite::MicroInterpreter staticInterpreter(
@@ -298,391 +292,252 @@ Sample readSensors()
     const float tap12 = tap2Voltage(adcAveraged(TWO_S_PIN));
     const float tap123 = tap3Voltage(adcAveraged(THREE_S_PIN));
 
-    const float cell1 = fmaxf(tap1, 0.0f);
-    const float cell2 = fmaxf(tap12 - tap1, 0.0f);
-    const float cell3 = fmaxf(tap123 - tap12, 0.0f);
-    const float packV = cell1 + cell2 + cell3;
+    Sample s{};
+    s.cellV[0] = fmaxf(tap1, 0.0f);
+    s.cellV[1] = fmaxf(tap12 - tap1, 0.0f);
+    s.cellV[2] = fmaxf(tap123 - tap12, 0.0f);
+    s.packV = s.cellV[0] + s.cellV[1] + s.cellV[2];
 
-    float currentA = 0.0f;
+    s.currentA = 0.0f;
     if (inaReady && ina.isConnected())
-    {
-        // Firmware's NASA convention: discharge current is negative.
-        currentA = -fabsf(ina.getCurrent_mA()) / 1000.0f;
-    }
+        s.currentA = -fabsf(ina.getCurrent_mA()) / 1000.0f;
     else
-    {
         inaReady = false;
-    }
 
-    const float t1 = ntcTemperatureC(NTC_CELL1_PIN);
-    const float t2 = ntcTemperatureC(NTC_CELL2_PIN);
-    const float t3 = ntcTemperatureC(NTC_CELL3_PIN);
-    float tempSum = 0;
-    int n = 0;
-    if (isfinite(t1))
-    {
-        tempSum += t1;
-        ++n;
-    }
-    if (isfinite(t2))
-    {
-        tempSum += t2;
-        ++n;
-    }
-    if (isfinite(t3))
-    {
-        tempSum += t3;
-        ++n;
-    }
-
-    Sample s;
-    s.packV = packV;
-    s.currentA = currentA;
-    s.tempC = n ? tempSum / n : 25.0f;
+    s.tempC[0] = ntcTemperatureC(NTC_CELL1_PIN);
+    s.tempC[1] = ntcTemperatureC(NTC_CELL2_PIN);
+    s.tempC[2] = ntcTemperatureC(NTC_CELL3_PIN);
+    for (int c = 0; c < 3; ++c)
+        if (!isfinite(s.tempC[c])) s.tempC[c] = 25.0f;
     return s;
 }
 
 void pushSocSample(const Sample &s)
 {
-    socWindow[socWriteIndex] = s;
+    for (int c = 0; c < 3; ++c) socWindow[c][socWriteIndex] = s;
     socWriteIndex = (socWriteIndex + 1) % SOC_WINDOW;
-    if (socCount < SOC_WINDOW)
-        ++socCount;
+    if (socCount < SOC_WINDOW) ++socCount;
 }
 
-bool runSocInference(float &prediction)
+bool runSocInference(uint8_t cell, float &prediction)
 {
-    if (!socModelReady || socCount < SOC_WINDOW)
-        return false;
-    if (!SOC_NORMALIZATION_CONFIGURED)
+    if (cell >= 3 || !socModelReady || socCount < SOC_WINDOW || !SOC_NORMALIZATION_CONFIGURED)
         return false;
 
-    // Model was trained with flattened windows in chronological order:
-    // [V0,I0,T0,V1,I1,T1,...,V11,I11,T11].
+    // The trained model is single-cell: [cell voltage, series current, that cell's temperature].
     for (uint8_t i = 0; i < SOC_WINDOW; ++i)
     {
         const uint8_t idx = (socWriteIndex + i) % SOC_WINDOW;
-        const float raw[3] = {socWindow[idx].packV,
-                              socWindow[idx].currentA,
-                              socWindow[idx].tempC};
+        const Sample &sample = socWindow[cell][idx];
+        const float raw[3] = {sample.cellV[cell], sample.currentA, sample.tempC[cell]};
         for (uint8_t j = 0; j < 3; ++j)
         {
             const float normalized = (raw[j] - SOC_MEAN[j]) / SOC_STD[j];
             const int32_t q = (int32_t)lroundf(normalized / socInput->params.scale) + socInput->params.zero_point;
-            const int8_t qSat = (int8_t)constrain(q, -128, 127);
-            socInput->data.int8[i * 3 + j] = qSat;
+            socInput->data.int8[i * 3 + j] = (int8_t)constrain(q, -128, 127);
         }
     }
-
-    if (socInterpreter->Invoke() != kTfLiteOk)
-        return false;
+    if (socInterpreter->Invoke() != kTfLiteOk) return false;
     prediction = (socOutput->data.int8[0] - socOutput->params.zero_point) * socOutput->params.scale;
     return true;
 }
 
 void addToCycleStats(const Sample &s)
 {
-    if (!cycleActive)
-        return; // statistics are collected only between START and STOP
-    cycleStats.maxV = fmaxf(cycleStats.maxV, s.packV);
-    cycleStats.minV = fminf(cycleStats.minV, s.packV);
-    cycleStats.sumV += s.packV;
-    cycleStats.sumCurrent += s.currentA;
-    cycleStats.sumTemp += s.tempC;
-    cycleStats.maxTemp = fmaxf(cycleStats.maxTemp, s.tempC);
-    cycleStats.samples++;
+    if (!cycleActive) return;
+    for (int c = 0; c < 3; ++c)
+    {
+        CycleStats &st = cycleStats[c];
+        st.maxV = fmaxf(st.maxV, s.cellV[c]);
+        st.minV = fminf(st.minV, s.cellV[c]);
+        st.sumV += s.cellV[c];
+        st.sumCurrent += s.currentA;
+        st.sumTemp += s.tempC[c];
+        st.maxTemp = fmaxf(st.maxTemp, s.tempC[c]);
+        st.samples++;
+    }
 }
 
 void runCycleModels()
 {
-    if (!cycleActive)
+    if (!cycleActive) { Serial.println("[CYCLE] No cycle running. Type START first."); return; }
+    const uint32_t durationS = (millis() - cycleStartMs) / 1000UL;
+    Serial.println("\n========== PER-CELL EDGE AI CYCLE INFERENCE ==========");
+    for (uint8_t c = 0; c < 3; ++c)
     {
-        Serial.println("[CYCLE] No cycle running. Type START first.");
-        return;
+        CycleStats &st = cycleStats[c];
+        if (st.samples < 3)
+        {
+            Serial.printf("Cell %u: insufficient samples; SOH/RUL skipped.\n", c + 1);
+            continue;
+        }
+        const float n = (float)st.samples;
+        const float meanV = st.sumV / n;
+        const float meanI = st.sumCurrent / n;
+        const float meanT = st.sumTemp / n;
+        const float sohX[9] = {st.maxV, st.minV, meanV, meanI, meanT, st.maxTemp,
+                               (float)durationS, (float)cycleAge, sohPrevious[c]};
+        const float sohRaw = linear_predict(SOH_COEF, SOH_INTERCEPT, sohX, SOH_N);
+        const float sohPred = constrain(sohRaw, 0.0f, 1.2f);
+        sohPrevious[c] = sohPred;
+
+        if (sohHistoryCount[c] < 5) sohHistory[c][sohHistoryCount[c]++] = sohPred;
+        else { for (int k = 0; k < 4; ++k) sohHistory[c][k] = sohHistory[c][k + 1]; sohHistory[c][4] = sohPred; }
+        float sohSmoothed = 0;
+        for (uint8_t k = 0; k < sohHistoryCount[c]; ++k) sohSmoothed += sohHistory[c][k];
+        sohSmoothed /= sohHistoryCount[c];
+
+        float slope = 0.0f;
+        if (cycleAge >= 10 && isfinite(sohAtTenCyclesAgo[c]))
+            slope = (sohSmoothed - sohAtTenCyclesAgo[c]) / 10.0f;
+        if (cycleAge % 10 == 0) sohAtTenCyclesAgo[c] = sohSmoothed;
+        if (!isfinite(earlyVoltageBaseline[c])) earlyVoltageBaseline[c] = meanV;
+        const float vRel = meanV - earlyVoltageBaseline[c];
+        const float rulX[7] = {(float)cycleAge, sohSmoothed, slope, meanT, meanI, vRel, st.minV};
+        const float rulRaw = linear_predict(RUL_COEF, RUL_INTERCEPT, rulX, RUL_N);
+
+        Serial.printf("\n[CELL %u]\n", c + 1);
+        Serial.printf("Voltage min/mean/max : %.3f / %.3f / %.3f V\n", st.minV, meanV, st.maxV);
+        Serial.printf("Mean temperature     : %.2f C\n", meanT);
+        Serial.printf("SOH raw / reported   : %.5f / %.2f %%\n", sohRaw, sohPred * 100.0f);
+        Serial.printf("SOH smoothed         : %.2f %%\n", sohSmoothed * 100.0f);
+        Serial.printf("RUL raw / reported   : %.2f / %.1f cycles\n", rulRaw, fmaxf(rulRaw, 0.0f));
     }
-    if (cycleStats.samples < 3)
-    {
-        Serial.println("[CYCLE] Stopped with fewer than 3 samples (need 30 s). Cycle discarded.");
-        cycleActive = false;
-        return;
-    }
-
-    const float n = (float)cycleStats.samples;
-    const float meanV = cycleStats.sumV / n;
-    const float meanI = cycleStats.sumCurrent / n;
-    const float meanT = cycleStats.sumTemp / n;
-    const float durationS = (millis() - cycleStats.startMs) / 1000.0f;
-
-    // Notebook SOH input order:
-    // maxV, minV, meanV, meanI, meanT, maxT, discharge_time_s, age, soh_prev
-    const float sohX[9] = {
-        cycleStats.maxV, cycleStats.minV, meanV, meanI,
-        meanT, cycleStats.maxTemp, durationS, (float)cycleAge, sohPrevious};
-    const float sohRaw = linear_predict(SOH_COEF, SOH_INTERCEPT, sohX, SOH_N);
-    const float sohPred = constrain(sohRaw, 0.0f, 1.2f);
-
-    sohPrevious = sohPred;
-    if (sohHistoryCount < 5)
-        sohHistory[sohHistoryCount++] = sohPred;
-    else
-    {
-        for (int i = 0; i < 4; ++i)
-            sohHistory[i] = sohHistory[i + 1];
-        sohHistory[4] = sohPred;
-    }
-    float sohSmoothed = 0;
-    for (uint8_t i = 0; i < sohHistoryCount; ++i)
-        sohSmoothed += sohHistory[i];
-    sohSmoothed /= sohHistoryCount;
-
-    // Notebook RUL slope = rolling-5 SOH difference divided by W=10 cycles.
-    float slope = 0.0f;
-    if (cycleAge >= 10 && isfinite(sohAtTenCyclesAgo))
-        slope = (sohSmoothed - sohAtTenCyclesAgo) / 10.0f;
-    if (cycleAge % 10 == 0)
-    {
-        sohAtTenCyclesAgo = sohSmoothed;
-        lastSlopeAge = cycleAge;
-    }
-
-    // First-three-cycle mean voltage is the notebook's v0 baseline.
-    if (!isfinite(earlyVoltageBaseline))
-    {
-        earlyVoltageBaseline = meanV;
-    }
-    const float vRel = meanV - earlyVoltageBaseline;
-
-    // Notebook RUL input order:
-    // age, soh_s, slope, mean_temperature_C, mean_current_A, v_rel, min_voltage_V
-    const float rulX[7] = {
-        (float)cycleAge, sohSmoothed, slope, meanT, meanI, vRel, cycleStats.minV};
-    const float rulRaw = linear_predict(RUL_COEF, RUL_INTERCEPT, rulX, RUL_N);
-    const float rulNonNegative = fmaxf(rulRaw, 0.0f);
-
-    Serial.println("\n========== EDGE AI CYCLE INFERENCE ==========");
-    Serial.printf("Cycle age             : %lu cycles\n", (unsigned long)cycleAge);
-    Serial.printf("Cycle mean voltage    : %.4f V\n", meanV);
-    Serial.printf("Cycle mean current    : %.4f A (discharge negative)\n", meanI);
-    Serial.printf("Cycle mean temperature: %.2f C\n", meanT);
-    Serial.printf("SOH prediction raw    : %.6f\n", sohRaw);
-    Serial.printf("SOH prediction        : %.2f %%\n", sohPred * 100.0f);
-    Serial.printf("SOH rolling mean      : %.4f\n", sohSmoothed);
-    Serial.printf("RUL prediction raw    : %.2f cycles\n", rulRaw);
-    Serial.printf("RUL prediction        : %.1f cycles (negative clipped for display)\n", rulNonNegative);
-    Serial.println("NOTE: SOH/RUL require real completed-cycle statistics and a measured SOH anchor.");
-    Serial.println("==============================================\n");
-
+    Serial.println("\nNOTE: These are per-cell model estimates; validate against measured cell capacity/health.");
+    Serial.println("======================================================\n");
     cycleAge++;
     cycleActive = false;
 }
 
 void startCycle()
 {
-    if (cycleActive)
-    {
-        Serial.println("[CYCLE] Already running. Type STOP to finish it first.");
-        return;
-    }
-    cycleStats = CycleStats();
-    cycleStats.startMs = millis();
+    if (cycleActive) { Serial.println("[CYCLE] Already running. Type STOP first."); return; }
+    for (int c = 0; c < 3; ++c) cycleStats[c] = CycleStats();
+    cycleStartMs = millis();
     cycleActive = true;
     lowVoltageCount = 0;
-    Serial.printf("[CYCLE] STARTED (cycle age %lu). Run the discharge, then type STOP.\n",
-                  (unsigned long)cycleAge);
+    Serial.printf("[CYCLE] STARTED (cycle age %lu).\n", (unsigned long)cycleAge);
 }
 
 void printHelp()
 {
     Serial.println("\n--- EDGE AI BMS COMMANDS ---");
-    Serial.println("HELP       - show commands");
-    Serial.println("INFO       - model/tensor and sensor status");
-    Serial.println("SAMPLE     - take one sensor reading now");
-    Serial.println("START      - begin a discharge cycle (clears cycle statistics)");
-    Serial.println("STOP       - end the cycle and run SOH + RUL (also auto-stops at cut-off)");
-    Serial.println("ENDCYCLE   - same as STOP");
-    Serial.println("STATUS     - show whether a cycle is running and for how long");
-    Serial.println("SETAGE n   - set cycle age (cycles since first logged cycle)");
-    Serial.println("SETSOH x   - set previous measured SOH fraction, e.g. SETSOH 0.96");
-    Serial.println("RESET      - clear SOC window and cycle statistics");
-    Serial.println("SOC        - run SOC inference if 12 samples are available");
-    Serial.println("SOC requires 12 readings at 10-second intervals (2 minutes).");
+    Serial.println("HELP, INFO, SAMPLE, START, STOP, ENDCYCLE, STATUS");
+    Serial.println("SETAGE n       - set common cycle age");
+    Serial.println("SETSOH x       - set previous SOH for ALL cells (fraction, e.g. 0.96)");
+    Serial.println("SETSOH1/2/3 x  - set previous SOH for an individual cell");
+    Serial.println("RESET          - clear SOC window and cycle statistics");
+    Serial.println("SOC            - run SOC inference for all three cells");
+    Serial.println("SOC needs 12 samples at 10-second intervals (2 minutes).");
     Serial.println("----------------------------\n");
 }
 
 void printInfo()
 {
-    Serial.printf("INA226: %s | SOC model: %s | SOC normalization: %s\n",
-                  inaReady ? "READY" : "NOT DETECTED",
-                  socModelReady ? "READY" : "FAILED",
-                  SOC_NORMALIZATION_CONFIGURED ? "CONFIGURED" : "PLACEHOLDER - UPDATE FROM NOTEBOOK A3");
-    Serial.printf("SOC window: %u/12 | cycle age: %lu | previous SOH: %.4f\n",
-                  socCount, (unsigned long)cycleAge, sohPrevious);
-    if (socInput)
-        Serial.printf("SOC input bytes=%d scale=%.8f zero=%d\n",
-                      socInput->bytes, socInput->params.scale, socInput->params.zero_point);
+    Serial.printf("INA226: %s | SOC model: %s | SOC window: %u/12\n",
+                  inaReady ? "READY" : "NOT DETECTED", socModelReady ? "READY" : "FAILED", socCount);
+    Serial.printf("Cycle age: %lu | SOH priors: C1=%.3f C2=%.3f C3=%.3f\n",
+                  (unsigned long)cycleAge, sohPrevious[0], sohPrevious[1], sohPrevious[2]);
+    if (socInput) Serial.printf("SOC input bytes=%d scale=%.8f zero=%ld\n", socInput->bytes,
+                                socInput->params.scale, (long)socInput->params.zero_point);
+}
+
+void printSample(const Sample &s)
+{
+    Serial.printf("C1 %.3fV %.1fC | C2 %.3fV %.1fC | C3 %.3fV %.1fC | PACK %.3fV | I %.3fA\n",
+                  s.cellV[0], s.tempC[0], s.cellV[1], s.tempC[1], s.cellV[2], s.tempC[2], s.packV, s.currentA);
+}
+
+void printAllSoc()
+{
+    for (uint8_t c = 0; c < 3; ++c)
+    {
+        float soc;
+        if (runSocInference(c, soc)) Serial.printf("[AI SOC] Cell %u: %.2f %%\n", c + 1, soc);
+        else Serial.printf("[AI SOC] Cell %u: unavailable (need model + 12 samples)\n", c + 1);
+    }
 }
 
 void processCommand(String cmd)
 {
-    cmd.trim();
-    String upper = cmd;
-    upper.toUpperCase();
-    if (upper == "HELP" || upper == "?")
-        printHelp();
-    else if (upper == "INFO")
-        printInfo();
+    cmd.trim(); String upper = cmd; upper.toUpperCase();
+    if (upper == "HELP" || upper == "?") printHelp();
+    else if (upper == "INFO") printInfo();
     else if (upper == "RESET")
     {
-        socCount = socWriteIndex = 0;
-        cycleActive = false;
-        cycleStats = CycleStats();
-        Serial.println("[CMD] SOC window and cycle statistics cleared.");
+        socCount = socWriteIndex = 0; cycleActive = false;
+        for (int c = 0; c < 3; ++c) cycleStats[c] = CycleStats();
+        Serial.println("[CMD] SOC windows and cycle statistics cleared.");
     }
-    else if (upper == "SAMPLE")
-    {
-        Sample s = readSensors();
-        pushSocSample(s);
-        addToCycleStats(s);
-        Serial.printf("V=%.4f V, I=%.4f A, T=%.2f C | SOC window %u/12\n",
-                      s.packV, s.currentA, s.tempC, socCount);
-    }
-    else if (upper == "SOC")
-    {
-        float soc;
-        if (!SOC_NORMALIZATION_CONFIGURED)
-        {
-            Serial.println("[SOC] BLOCKED: set SOC_MEAN and SOC_STD from notebook A3 first.");
-        }
-        else if (runSocInference(soc))
-        {
-            Serial.printf("[AI SOC] %.2f %%\n", soc);
-        }
-        else
-        {
-            Serial.println("[SOC] Need 12 samples and a ready model.");
-        }
-    }
-    else if (upper == "START")
-        startCycle();
-    else if (upper == "STOP" || upper == "ENDCYCLE")
-        runCycleModels();
+    else if (upper == "SAMPLE") { Sample s = readSensors(); pushSocSample(s); addToCycleStats(s); printSample(s); }
+    else if (upper == "SOC") printAllSoc();
+    else if (upper == "START") startCycle();
+    else if (upper == "STOP" || upper == "ENDCYCLE") runCycleModels();
     else if (upper == "STATUS")
+        Serial.printf("[CYCLE] %s | %lu s | age %lu\n", cycleActive ? "RUNNING" : "IDLE",
+                      cycleActive ? (unsigned long)((millis() - cycleStartMs) / 1000UL) : 0UL,
+                      (unsigned long)cycleAge);
+    else if (upper.startsWith("SETAGE ")) { cycleAge = (uint32_t)cmd.substring(7).toInt(); Serial.printf("[CMD] Age=%lu\n", (unsigned long)cycleAge); }
+    else if (upper.startsWith("SETSOH1 ") || upper.startsWith("SETSOH2 ") || upper.startsWith("SETSOH3 "))
     {
-        if (cycleActive)
-            Serial.printf("[CYCLE] RUNNING | %lu s | %lu samples | age %lu\n",
-                          (unsigned long)((millis() - cycleStats.startMs) / 1000),
-                          (unsigned long)cycleStats.samples, (unsigned long)cycleAge);
-        else
-            Serial.printf("[CYCLE] IDLE | age %lu | previous SOH %.4f\n",
-                          (unsigned long)cycleAge, sohPrevious);
-    }
-    else if (upper.startsWith("SETAGE "))
-    {
-        cycleAge = (uint32_t)cmd.substring(7).toInt();
-        Serial.printf("[CMD] Cycle age set to %lu\n", (unsigned long)cycleAge);
+        int c = upper.charAt(6) - '1'; float v = cmd.substring(8).toFloat();
+        if (c >= 0 && c < 3 && v > 0 && v <= 1.2f) { sohPrevious[c] = v; Serial.printf("[CMD] Cell %d SOH prior=%.3f\n", c+1, v); }
+        else Serial.println("[ERR] Use SETSOH1 0.96 (or 2/3).");
     }
     else if (upper.startsWith("SETSOH "))
     {
-        const float v = cmd.substring(7).toFloat();
-        if (v > 0.0f && v <= 1.2f)
-        {
-            sohPrevious = v;
-            Serial.printf("[CMD] Previous measured SOH set to %.4f\n", sohPrevious);
-        }
-        else
-            Serial.println("[ERR] Use SOH fraction, e.g. SETSOH 0.96");
+        float v = cmd.substring(7).toFloat();
+        if (v > 0 && v <= 1.2f) { for (int c=0;c<3;++c) sohPrevious[c]=v; Serial.println("[CMD] SOH prior set for all cells."); }
+        else Serial.println("[ERR] Use SETSOH 0.96");
     }
-    else
-        Serial.println("[ERR] Unknown command. Type HELP.");
+    else Serial.println("[ERR] Unknown command. Type HELP.");
 }
 
 void checkSerial()
 {
     while (Serial.available())
     {
-        const char c = (char)Serial.read();
-        if (c == '\n' || c == '\r')
-        {
-            if (serialBuffer.length())
-            {
-                processCommand(serialBuffer);
-                serialBuffer = "";
-            }
-        }
-        else if (serialBuffer.length() < 80)
-            serialBuffer += c;
+        char c = (char)Serial.read();
+        if (c == '\n' || c == '\r') { if (serialBuffer.length()) { processCommand(serialBuffer); serialBuffer = ""; } }
+        else if (serialBuffer.length() < 80) serialBuffer += c;
     }
 }
 
 void setup()
 {
-    Serial.begin(115200);
-    delay(1000);
-    Serial.println("\nESP32-S3 EDGE AI BMS - inference test firmware");
-
-    pinMode(ONE_S_PIN, INPUT);
-    pinMode(TWO_S_PIN, INPUT);
-    pinMode(THREE_S_PIN, INPUT);
-    pinMode(NTC_CELL1_PIN, INPUT);
-    pinMode(NTC_CELL2_PIN, INPUT);
-    pinMode(NTC_CELL3_PIN, INPUT);
-    analogReadResolution(12);
-    analogSetAttenuation(ADC_ATTEN_DB_11);
-
+    Serial.begin(115200); delay(1000);
+    Serial.println("\nESP32-S3 EDGE AI BMS - PER-CELL INFERENCE");
+    pinMode(ONE_S_PIN, INPUT); pinMode(TWO_S_PIN, INPUT); pinMode(THREE_S_PIN, INPUT);
+    pinMode(NTC_CELL1_PIN, INPUT); pinMode(NTC_CELL2_PIN, INPUT); pinMode(NTC_CELL3_PIN, INPUT);
+    analogReadResolution(12); analogSetAttenuation(ADC_ATTEN_DB_11);
     Wire.begin(I2C_SDA_PIN, I2C_SCL_PIN);
     inaReady = initINA226();
     Serial.printf("[INA226] %s at 0x%02X\n", inaReady ? "READY" : "NOT DETECTED", INA226_I2C_ADDR);
-
     socModelReady = initSocModel();
     Serial.printf("[SOC] Model initialization: %s\n", socModelReady ? "SUCCESS" : "FAILED");
-
-    lastSocSampleMs = millis();
-    printHelp();
-    printInfo();
+    lastSocSampleMs = millis(); printHelp(); printInfo();
 }
 
 void loop()
 {
     checkSerial();
-
     const uint32_t now = millis();
     if (now - lastSocSampleMs >= SOC_SAMPLE_INTERVAL_MS)
     {
         lastSocSampleMs = now;
-        Sample s = readSensors();
-        pushSocSample(s);
-        addToCycleStats(s);
-
-        Serial.printf("[SENSOR] V=%.4f V, I=%.4f A, T=%.2f C | SOC window=%u/12 | cycle %s\n",
-                      s.packV, s.currentA, s.tempC, socCount, cycleActive ? "RUNNING" : "idle");
-
+        Sample s = readSensors(); pushSocSample(s); addToCycleStats(s);
+        Serial.print("[SENSOR] "); printSample(s);
         if (cycleActive)
         {
-            lowVoltageCount = (s.packV <= AUTO_STOP_PACK_V) ? lowVoltageCount + 1 : 0;
-            if (lowVoltageCount >= 3)
-            {
-                Serial.println("[CYCLE] Cut-off voltage reached - stopping automatically.");
-                runCycleModels();
-            }
+            const float minCellV = fminf(s.cellV[0], fminf(s.cellV[1], s.cellV[2]));
+            lowVoltageCount = (minCellV <= 3.0f) ? lowVoltageCount + 1 : 0;
+            if (lowVoltageCount >= 3) { Serial.println("[CYCLE] Cell cut-off reached; stopping."); runCycleModels(); }
         }
-
-        if (socCount == SOC_WINDOW && SOC_NORMALIZATION_CONFIGURED)
-        {
-            float soc;
-            if (runSocInference(soc))
-                Serial.printf("[AI SOC] %.2f %%\n", soc);
-            else
-                Serial.println("[SOC] Invoke failed.");
-        }
+        if (socCount == SOC_WINDOW && SOC_NORMALIZATION_CONFIGURED) printAllSoc();
     }
-
     if (!inaReady)
     {
         static uint32_t lastRetry = 0;
-        if (now - lastRetry > 5000)
-        {
-            lastRetry = now;
-            inaReady = initINA226();
-        }
+        if (now - lastRetry > 5000) { lastRetry = now; inaReady = initINA226(); }
     }
 }

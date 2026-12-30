@@ -1,6 +1,9 @@
 import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:provider/provider.dart';
+import '../models/bms_models.dart';
+import '../providers/bms_provider.dart';
 import '../theme/app_theme.dart';
 import '../widgets/common_widgets.dart';
 
@@ -37,6 +40,13 @@ class _AIPredictionScreenState extends State<AIPredictionScreen>
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final textColor = isDark ? Colors.white : AppTheme.textPrimaryLight;
+    final device = context.watch<BmsProvider>().device;
+    final scoreFrac = (device.sohPct / 100.0).clamp(0.0, 1.0);
+    BmsCell? weakestCell;
+    if (device.cells.isNotEmpty) {
+      weakestCell = device.cells.reduce((a, b) => a.sohPct <= b.sohPct ? a : b);
+    }
+    final highTemp = device.avgTempC >= 40.0;
 
     return Scaffold(
       appBar: AppBar(
@@ -94,7 +104,7 @@ class _AIPredictionScreenState extends State<AIPredictionScreen>
                                 fontSize: 13,
                                 color: Colors.white.withOpacity(0.6))),
                         const SizedBox(height: 6),
-                        Text('94.2',
+                        Text(device.sohPct.toStringAsFixed(1),
                             style: GoogleFonts.inter(
                                 fontSize: 52,
                                 fontWeight: FontWeight.w900,
@@ -104,15 +114,17 @@ class _AIPredictionScreenState extends State<AIPredictionScreen>
                                 fontSize: 18,
                                 color: Colors.white.withOpacity(0.5))),
                         const SizedBox(height: 16),
-                        _PredLabel('Confidence', '97.8%',
+                        _PredLabel('Cycles', '${device.cycleAge}',
                             AppTheme.primaryGreen),
                         const SizedBox(height: 8),
                         _PredLabel(
-                            'Predicted Life', '18 months', AppTheme.electricBlue),
+                            'Predicted RUL',
+                            '${device.rulCycles.round()} cycles',
+                            AppTheme.electricBlue),
                       ],
                     ),
                   ),
-                  _AiScoreRing(score: 0.942),
+                  _AiScoreRing(score: scoreFrac),
                 ],
               ),
             ),
@@ -133,19 +145,27 @@ class _AIPredictionScreenState extends State<AIPredictionScreen>
             _AnalysisCard(
               icon: Icons.local_fire_department_outlined,
               title: 'Thermal Runaway Risk',
-              value: 'Minimal',
-              detail: 'All cells within safe temperature range',
-              color: AppTheme.primaryGreen,
-              progress: 0.05,
+              value: highTemp ? 'Elevated' : 'Minimal',
+              detail: highTemp
+                  ? 'Pack temperature at ${device.avgTempC.toStringAsFixed(1)} °C — improve cooling'
+                  : 'All cells within safe temperature range (${device.avgTempC.toStringAsFixed(1)} °C)',
+              color: highTemp ? AppTheme.warningOrange : AppTheme.primaryGreen,
+              progress: (device.avgTempC / 60.0).clamp(0.05, 1.0),
             ),
             const SizedBox(height: 12),
             _AnalysisCard(
               icon: Icons.warning_amber_rounded,
-              title: 'Fault Prediction',
-              value: 'Cell 2',
-              detail: 'Early degradation detected in Cell 2',
-              color: AppTheme.warningOrange,
-              progress: 0.35,
+              title: 'Weakest Cell Watch',
+              value: weakestCell == null ? 'N/A' : 'Cell ${weakestCell.id}',
+              detail: weakestCell == null
+                  ? 'Awaiting per-cell SOH inference'
+                  : 'SOH ${weakestCell.sohPct.toStringAsFixed(1)}% • RUL ${weakestCell.rulCycles.round()} cycles',
+              color: (weakestCell != null && weakestCell.sohPct < 90)
+                  ? AppTheme.warningOrange
+                  : AppTheme.primaryGreen,
+              progress: weakestCell == null
+                  ? 0.0
+                  : ((100 - weakestCell.sohPct) / 30.0).clamp(0.05, 1.0),
             ),
             const SizedBox(height: 20),
 

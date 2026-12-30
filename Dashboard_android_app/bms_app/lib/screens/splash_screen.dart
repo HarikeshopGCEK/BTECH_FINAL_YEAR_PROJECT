@@ -1,7 +1,10 @@
 import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:provider/provider.dart';
+import '../providers/bms_provider.dart';
 import '../theme/app_theme.dart';
+import 'dashboard_screen.dart';
 import 'login_screen.dart';
 
 class SplashScreen extends StatefulWidget {
@@ -67,10 +70,15 @@ class _SplashScreenState extends State<SplashScreen>
     _batteryController.forward();
     await Future.delayed(const Duration(milliseconds: 3200));
     if (mounted) {
+      final bms = context.read<BmsProvider>();
+      final Widget nextScreen =
+          (bms.isFirebaseReady && bms.isSignedIn)
+              ? const DashboardScreen()
+              : const LoginScreen();
       Navigator.of(context).pushReplacement(
         PageRouteBuilder(
           transitionDuration: const Duration(milliseconds: 600),
-          pageBuilder: (_, __, ___) => const LoginScreen(),
+          pageBuilder: (_, __, ___) => nextScreen,
           transitionsBuilder: (_, animation, __, child) {
             return FadeTransition(opacity: animation, child: child);
           },

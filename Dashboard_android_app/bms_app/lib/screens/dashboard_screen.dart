@@ -2,13 +2,16 @@ import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
-import '../theme/app_theme.dart';
+import '../models/bms_models.dart';
+import '../providers/bms_provider.dart';
 import '../providers/theme_provider.dart';
+import '../theme/app_theme.dart';
 import '../widgets/common_widgets.dart';
-import 'battery_details_screen.dart';
 import 'ai_prediction_screen.dart';
-import 'analytics_screen.dart';
 import 'alerts_screen.dart';
+import 'analytics_screen.dart';
+import 'battery_details_screen.dart';
+import 'history_screen.dart';
 import 'settings_screen.dart';
 
 class DashboardScreen extends StatefulWidget {
@@ -149,6 +152,9 @@ class _DashboardHome extends StatelessWidget {
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final themeProvider = Provider.of<ThemeProvider>(context);
+    final bms = context.watch<BmsProvider>();
+    final device = bms.device;
+    final recentAlerts = bms.alerts.take(3).toList();
     final textColor = isDark ? Colors.white : AppTheme.textPrimaryLight;
 
     return SafeArea(
@@ -164,9 +170,18 @@ class _DashboardHome extends StatelessWidget {
                 Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text('Good Morning,',
-                        style: GoogleFonts.inter(
-                            fontSize: 13, color: AppTheme.textSecondaryLight)),
+                    Text(
+                      bms.isDemoMode
+                          ? 'Demo Mode • ${device.deviceId}'
+                          : 'Live Firestore • ${device.deviceId}',
+                      style: GoogleFonts.inter(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: bms.isDemoMode
+                            ? AppTheme.warningOrange
+                            : AppTheme.primaryGreen,
+                      ),
+                    ),
                     Text('BMS Dashboard',
                         style: GoogleFonts.inter(
                             fontSize: 22,
@@ -198,7 +213,7 @@ class _DashboardHome extends StatelessWidget {
             const SizedBox(height: 24),
 
             // Large Battery Status Card
-            _BatteryStatusCard(),
+            _BatteryStatusCard(device: device),
             const SizedBox(height: 20),
 
             // Stats Grid
@@ -209,28 +224,28 @@ class _DashboardHome extends StatelessWidget {
               mainAxisSpacing: 12,
               crossAxisSpacing: 12,
               childAspectRatio: 1.3,
-              children: const [
+              children: [
                 StatCard(
                     label: 'Pack Voltage',
-                    value: '48.6',
+                    value: device.packVoltageV.toStringAsFixed(2),
                     unit: 'V',
                     icon: Icons.electric_bolt,
                     iconColor: AppTheme.electricBlue),
                 StatCard(
                     label: 'Current',
-                    value: '12.4',
+                    value: device.currentA.toStringAsFixed(2),
                     unit: 'A',
                     icon: Icons.compress_rounded,
                     iconColor: AppTheme.primaryGreen),
                 StatCard(
                     label: 'Power',
-                    value: '602',
+                    value: device.powerW.toStringAsFixed(1),
                     unit: 'W',
                     icon: Icons.power_rounded,
                     iconColor: AppTheme.warningOrange),
                 StatCard(
                     label: 'Temperature',
-                    value: '36.2',
+                    value: device.avgTempC.toStringAsFixed(1),
                     unit: '°C',
                     icon: Icons.thermostat_rounded,
                     iconColor: AppTheme.criticalRed),
@@ -239,7 +254,7 @@ class _DashboardHome extends StatelessWidget {
             const SizedBox(height: 20),
 
             // Quick Actions
-            SectionHeader(title: 'Quick Actions'),
+            const SectionHeader(title: 'Quick Actions'),
             const SizedBox(height: 14),
             _QuickActions(),
             const SizedBox(height: 20),
@@ -263,19 +278,25 @@ class _DashboardHome extends StatelessWidget {
                               color: AppTheme.primaryGreen),
                         ),
                         const SizedBox(width: 10),
-                        Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text('Charging',
-                                style: GoogleFonts.inter(
-                                    fontSize: 12,
-                                    color: AppTheme.textSecondaryLight)),
-                            Text('Active',
-                                style: GoogleFonts.inter(
-                                    fontSize: 16,
-                                    fontWeight: FontWeight.w700,
-                                    color: AppTheme.primaryGreen)),
-                          ],
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text('State',
+                                  style: GoogleFonts.inter(
+                                      fontSize: 12,
+                                      color: AppTheme.textSecondaryLight)),
+                              Text(
+                                  device.chargingState[0].toUpperCase() +
+                                      device.chargingState.substring(1),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: GoogleFonts.inter(
+                                      fontSize: 15,
+                                      fontWeight: FontWeight.w700,
+                                      color: AppTheme.primaryGreen)),
+                            ],
+                          ),
                         ),
                       ],
                     ),
@@ -298,19 +319,28 @@ class _DashboardHome extends StatelessWidget {
                               color: AppTheme.electricBlue),
                         ),
                         const SizedBox(width: 10),
-                        Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text('UPS Status',
-                                style: GoogleFonts.inter(
-                                    fontSize: 12,
-                                    color: AppTheme.textSecondaryLight)),
-                            Text('Online',
-                                style: GoogleFonts.inter(
-                                    fontSize: 16,
-                                    fontWeight: FontWeight.w700,
-                                    color: AppTheme.electricBlue)),
-                          ],
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text('UPS Status',
+                                  style: GoogleFonts.inter(
+                                      fontSize: 12,
+                                      color: AppTheme.textSecondaryLight)),
+                              Text(
+                                  device.upsStatus == 'on_battery'
+                                      ? 'On Battery'
+                                      : (device.isOnline ? 'Online' : 'Offline'),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: GoogleFonts.inter(
+                                      fontSize: 15,
+                                      fontWeight: FontWeight.w700,
+                                      color: device.isOnline
+                                          ? AppTheme.electricBlue
+                                          : AppTheme.criticalRed)),
+                            ],
+                          ),
                         ),
                       ],
                     ),
@@ -328,27 +358,22 @@ class _DashboardHome extends StatelessWidget {
                   MaterialPageRoute(builder: (_) => const AlertsScreen())),
             ),
             const SizedBox(height: 14),
-            const AlertTile(
-              title: 'High Temperature',
-              description: 'Cell 3 temperature exceeded 45°C threshold',
-              time: '2 minutes ago',
-              severity: AlertSeverity.warning,
-              resolved: false,
-            ),
-            const AlertTile(
-              title: 'Cell Imbalance',
-              description: 'Voltage difference between cells > 50mV',
-              time: '1 hour ago',
-              severity: AlertSeverity.info,
-              resolved: true,
-            ),
-            const AlertTile(
-              title: 'Battery Full',
-              description: 'SOC reached 100%. Charging stopped.',
-              time: '3 hours ago',
-              severity: AlertSeverity.success,
-              resolved: true,
-            ),
+            if (recentAlerts.isEmpty)
+              const AlertTile(
+                title: 'All Clear',
+                description: 'No active BMS warnings or faults.',
+                time: 'Now',
+                severity: AlertSeverity.success,
+                resolved: true,
+              )
+            else
+              ...recentAlerts.map((a) => AlertTile(
+                    title: a.title,
+                    description: a.description,
+                    time: formatRelativeTime(a.createdAt),
+                    severity: a.severity,
+                    resolved: a.resolved,
+                  )),
             const SizedBox(height: 20),
           ],
         ),
@@ -358,36 +383,13 @@ class _DashboardHome extends StatelessWidget {
 }
 
 // ─── Battery Status Card ─────────────────────────────────────────────────────
-class _BatteryStatusCard extends StatefulWidget {
-  @override
-  State<_BatteryStatusCard> createState() => _BatteryStatusCardState();
-}
-
-class _BatteryStatusCardState extends State<_BatteryStatusCard>
-    with SingleTickerProviderStateMixin {
-  late AnimationController _animCtrl;
-  late Animation<double> _progressAnim;
-
-  @override
-  void initState() {
-    super.initState();
-    _animCtrl = AnimationController(
-        vsync: this, duration: const Duration(milliseconds: 1500));
-    _progressAnim = Tween<double>(begin: 0, end: 0.78).animate(
-      CurvedAnimation(parent: _animCtrl, curve: Curves.easeOutCubic),
-    );
-    _animCtrl.forward();
-  }
-
-  @override
-  void dispose() {
-    _animCtrl.dispose();
-    super.dispose();
-  }
+class _BatteryStatusCard extends StatelessWidget {
+  final BmsDevice device;
+  const _BatteryStatusCard({required this.device});
 
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final socProgress = (device.socPct / 100.0).clamp(0.0, 1.0);
     return Container(
       padding: const EdgeInsets.all(24),
       decoration: BoxDecoration(
@@ -418,7 +420,10 @@ class _BatteryStatusCardState extends State<_BatteryStatusCard>
                       padding: const EdgeInsets.symmetric(
                           horizontal: 10, vertical: 4),
                       decoration: BoxDecoration(
-                        color: AppTheme.primaryGreen.withOpacity(0.2),
+                        color: (device.isOnline
+                                ? AppTheme.primaryGreen
+                                : AppTheme.criticalRed)
+                            .withOpacity(0.2),
                         borderRadius: BorderRadius.circular(20),
                       ),
                       child: Row(
@@ -427,17 +432,21 @@ class _BatteryStatusCardState extends State<_BatteryStatusCard>
                           Container(
                             width: 6,
                             height: 6,
-                            decoration: const BoxDecoration(
-                              color: AppTheme.primaryGreen,
+                            decoration: BoxDecoration(
+                              color: device.isOnline
+                                  ? AppTheme.primaryGreen
+                                  : AppTheme.criticalRed,
                               shape: BoxShape.circle,
                             ),
                           ),
                           const SizedBox(width: 6),
-                          Text('Online',
+                          Text(device.isOnline ? 'Online' : 'Offline',
                               style: GoogleFonts.inter(
                                   fontSize: 12,
                                   fontWeight: FontWeight.w600,
-                                  color: AppTheme.primaryGreen)),
+                                  color: device.isOnline
+                                      ? AppTheme.primaryGreen
+                                      : AppTheme.criticalRed)),
                         ],
                       ),
                     ),
@@ -447,27 +456,31 @@ class _BatteryStatusCardState extends State<_BatteryStatusCard>
                             fontSize: 13,
                             color: Colors.white.withOpacity(0.6))),
                     const SizedBox(height: 4),
-                    Text('Excellent',
+                    Text(device.healthLabel,
                         style: GoogleFonts.inter(
                             fontSize: 24,
                             fontWeight: FontWeight.w800,
                             color: AppTheme.primaryGreen)),
                     const SizedBox(height: 20),
-                    _InfoRow('SOC', '78%', Colors.white),
+                    _InfoRow('SOC', '${device.socPct.toStringAsFixed(1)}%',
+                        Colors.white),
                     const SizedBox(height: 8),
-                    _InfoRow('SOH', '94.2%', AppTheme.primaryGreen),
+                    _InfoRow('SOH', '${device.sohPct.toStringAsFixed(1)}%',
+                        AppTheme.primaryGreen),
                     const SizedBox(height: 8),
-                    _InfoRow('RUL', '18 months', AppTheme.electricBlue),
+                    _InfoRow('RUL', '${device.rulCycles.round()} cycles',
+                        AppTheme.electricBlue),
                   ],
                 ),
               ),
               const SizedBox(width: 20),
-              // Circular Indicator
-              AnimatedBuilder(
-                animation: _progressAnim,
-                builder: (_, __) => _CircularBattery(
-                  progress: _progressAnim.value,
-                  percentage: (78.0 * _progressAnim.value / 0.78).toInt(),
+              TweenAnimationBuilder<double>(
+                tween: Tween<double>(begin: 0, end: socProgress),
+                duration: const Duration(milliseconds: 900),
+                curve: Curves.easeOutCubic,
+                builder: (_, value, __) => _CircularBattery(
+                  progress: value,
+                  percentage: (value * 100).round(),
                 ),
               ),
             ],
@@ -612,7 +625,11 @@ class _QuickActions extends StatelessWidget {
               context,
               MaterialPageRoute(
                   builder: (_) => const AIPredictionScreen()))),
-      (Icons.history_rounded, 'History', AppTheme.warningOrange, () {}),
+      (Icons.history_rounded, 'History', AppTheme.warningOrange,
+          () => Navigator.push(
+              context,
+              MaterialPageRoute(
+                  builder: (_) => const HistoryScreen()))),
       (Icons.settings_outlined, 'Settings', Colors.grey,
           () => Navigator.push(
               context,

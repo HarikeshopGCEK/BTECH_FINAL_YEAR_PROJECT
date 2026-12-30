@@ -1,0 +1,67 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function deviceDoc(deviceId) {
+      return get(/databases/$(database)/documents/devices/$(deviceId)).data;
+    }
+
+    function isOwner(deviceId) {
+      return isSignedIn() && deviceDoc(deviceId).ownerUid == request.auth.uid;
+    }
+
+    function isDevice(deviceId) {
+      return isSignedIn() && deviceDoc(deviceId).deviceUid == request.auth.uid;
+    }
+
+    // User profile docs: each authenticated user can read/write only their own document.
+    match /users/{userId} {
+      allow read, write: if isSignedIn() && request.auth.uid == userId;
+    }
+
+    // Main UPS BMS live snapshot document: devices/{deviceId}
+    match /devices/{deviceId} {
+      allow read: if isSignedIn() && (
+        resource.data.ownerUid == request.auth.uid ||
+        resource.data.deviceUid == request.auth.uid
+      );
+
+      allow create: if isSignedIn() && request.resource.data.ownerUid == request.auth.uid;
+
+      // ESP32-S3 device can update telemetry/cells/pack without altering ownership;
+      // owner can update device metadata.
+      allow update: if isSignedIn() && (
+        (resource.data.deviceUid == request.auth.uid &&
+         request.resource.data.ownerUid == resource.data.ownerUid &&
+         request.resource.data.deviceUid == resource.data.deviceUid) ||
+        resource.data.ownerUid == request.auth.uid
+      );
+
+      // Time-series samples for Analytics charts
+      match /telemetry/{docId} {
+        allow read: if isOwner(deviceId);
+        allow create: if isDevice(deviceId)
+                      && request.resource.data.packV is number
+                      && request.resource.data.timestamp is timestamp;
+      }
+
+      // Completed discharge/charge cycles for History & Health Report
+      match /cycles/{docId} {
+        allow read: if isOwner(deviceId);
+        allow create: if isDevice(deviceId);
+      }
+
+      // Threshold alerts: device creates, mobile user reads & resolves
+      match /alerts/{docId} {
+        allow read: if isOwner(deviceId);
+        allow create: if isDevice(deviceId);
+        allow update: if isOwner(deviceId)
+                      && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['resolved']);
+      }
+    }
+  }
+}

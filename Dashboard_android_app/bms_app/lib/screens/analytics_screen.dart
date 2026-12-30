@@ -1,6 +1,9 @@
 import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:provider/provider.dart';
+import '../models/bms_models.dart';
+import '../providers/bms_provider.dart';
 import '../theme/app_theme.dart';
 import '../widgets/common_widgets.dart';
 
@@ -36,6 +39,14 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final textColor = isDark ? Colors.white : AppTheme.textPrimaryLight;
+    final bms = context.watch<BmsProvider>();
+    final device = bms.device;
+    final points = _filterByPeriod(bms.telemetry);
+    final values = _extractSeries(points);
+    final peakPowerW = points.isEmpty
+        ? device.powerW
+        : points.map((p) => p.powerW).reduce(max);
+    final totalWh = bms.cycles.fold<double>(0, (sum, c) => sum + c.energyWh);
 
     return Scaffold(
       appBar: AppBar(
@@ -184,7 +195,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
                                 borderRadius: BorderRadius.circular(20),
                               ),
                               child: Text(
-                                _getCurrentValue(),
+                                _getCurrentValue(device),
                                 style: GoogleFonts.inter(
                                   fontSize: 14,
                                   fontWeight: FontWeight.w700,
@@ -200,7 +211,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
                           child: CustomPaint(
                             size: const Size(double.infinity, 180),
                             painter: _ChartPainter(
-                              chartIndex: _selectedChart,
+                              values: values,
                               isDark: isDark,
                               color: _getChartColor(),
                             ),
@@ -214,7 +225,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
                   const SizedBox(height: 16),
 
                   // Summary Cards
-                  SectionHeader(title: 'Summary'),
+                  const SectionHeader(title: 'Summary'),
                   const SizedBox(height: 14),
                   GridView.count(
                     crossAxisCount: 2,
@@ -223,29 +234,29 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
                     mainAxisSpacing: 12,
                     crossAxisSpacing: 12,
                     childAspectRatio: 1.3,
-                    children: const [
+                    children: [
                       StatCard(
-                          label: 'Energy Used',
-                          value: '4.8',
+                          label: 'Energy Logged',
+                          value: (totalWh / 1000.0).toStringAsFixed(2),
                           unit: 'kWh',
                           icon: Icons.bolt,
                           iconColor: AppTheme.primaryGreen),
                       StatCard(
-                          label: 'Avg Efficiency',
-                          value: '96.2',
+                          label: 'Pack SOH',
+                          value: device.sohPct.toStringAsFixed(1),
                           unit: '%',
                           icon: Icons.speed_rounded,
                           iconColor: AppTheme.electricBlue),
                       StatCard(
                           label: 'Peak Power',
-                          value: '1.2',
-                          unit: 'kW',
+                          value: peakPowerW.toStringAsFixed(1),
+                          unit: 'W',
                           icon: Icons.flash_on,
                           iconColor: AppTheme.warningOrange),
                       StatCard(
-                          label: 'Charge Cycles',
-                          value: '3',
-                          unit: 'today',
+                          label: 'Total Cycles',
+                          value: '${device.cycleAge}',
+                          unit: 'cycles',
                           icon: Icons.loop,
                           iconColor: Colors.purple),
                     ],
@@ -277,9 +288,62 @@ class _AnalyticsScreenState extends State<AnalyticsScreen>
     return subs[_selectedChart];
   }
 
-  String _getCurrentValue() {
-    const vals = ['48.6 V', '12.4 A', '36.2 °C', '78%', '94.2%', '602 W'];
-    return vals[_selectedChart];
+  List<BmsTelemetryPoint> _filterByPeriod(List<BmsTelemetryPoint> all) {
+    if (all.isEmpty) return all;
+    final now = DateTime.now();
+    Duration window;
+    switch (_selectedPeriod) {
+      case 0:
+        window = const Duration(days: 1);
+        break;
+      case 1:
+        window = const Duration(days: 7);
+        break;
+      case 2:
+        window = const Duration(days: 30);
+        break;
+      default:
+        window = const Duration(days: 365);
+    }
+    final cutoff = now.subtract(window);
+    final filtered = all.where((p) => p.timestamp.isAfter(cutoff)).toList();
+    return filtered.isEmpty ? all : filtered;
+  }
+
+  List<double> _extractSeries(List<BmsTelemetryPoint> points) {
+    return points.map((p) {
+      switch (_selectedChart) {
+        case 0:
+          return p.packV;
+        case 1:
+          return p.currentA;
+        case 2:
+          return p.avgTempC;
+        case 3:
+          return p.socPct;
+        case 4:
+          return p.sohPct;
+        default:
+          return p.powerW;
+      }
+    }).toList();
+  }
+
+  String _getCurrentValue(BmsDevice device) {
+    switch (_selectedChart) {
+      case 0:
+        return '${device.packVoltageV.toStringAsFixed(2)} V';
+      case 1:
+        return '${device.currentA.toStringAsFixed(2)} A';
+      case 2:
+        return '${device.avgTempC.toStringAsFixed(1)} °C';
+      case 3:
+        return '${device.socPct.toStringAsFixed(1)}%';
+      case 4:
+        return '${device.sohPct.toStringAsFixed(1)}%';
+      default:
+        return '${device.powerW.toStringAsFixed(1)} W';
+    }
   }
 
   Color _getChartColor() {
@@ -332,13 +396,12 @@ class _XAxisLabels extends StatelessWidget {
 }
 
 class _ChartPainter extends CustomPainter {
-  final int chartIndex;
+  final List<double> values;
   final bool isDark;
   final Color color;
-  final _rng = Random(42);
 
   _ChartPainter({
-    required this.chartIndex,
+    required this.values,
     required this.isDark,
     required this.color,
   });
@@ -354,17 +417,20 @@ class _ChartPainter extends CustomPainter {
       canvas.drawLine(Offset(0, y), Offset(size.width, y), gridPaint);
     }
 
-    // Generate points
-    final n = 24;
+    if (values.isEmpty) return;
+
+    final minVal = values.reduce(min);
+    final maxVal = values.reduce(max);
+    final span = (maxVal - minVal).abs() < 1e-4 ? 1.0 : (maxVal - minVal);
+
     final points = <Offset>[];
-    double prev = 0.4 + _rng.nextDouble() * 0.2;
-    for (int i = 0; i < n; i++) {
-      prev += (_rng.nextDouble() - 0.48) * 0.08;
-      prev = prev.clamp(0.1, 0.9);
-      points.add(Offset(
-        size.width * i / (n - 1),
-        size.height * (1 - prev),
-      ));
+    for (int i = 0; i < values.length; i++) {
+      final norm = ((values[i] - minVal) / span).clamp(0.0, 1.0);
+      final x = values.length == 1
+          ? size.width / 2
+          : size.width * i / (values.length - 1);
+      final y = size.height * (0.88 - norm * 0.76);
+      points.add(Offset(x, y));
     }
 
     // Fill
@@ -421,5 +487,5 @@ class _ChartPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_ChartPainter old) =>
-      old.chartIndex != chartIndex || old.color != color;
+      old.values != values || old.color != color;
 }

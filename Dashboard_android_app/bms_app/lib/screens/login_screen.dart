@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:provider/provider.dart';
+import '../providers/bms_provider.dart';
 import '../theme/app_theme.dart';
 import '../widgets/common_widgets.dart';
 import 'dashboard_screen.dart';
@@ -42,18 +44,134 @@ class _LoginScreenState extends State<LoginScreen>
     super.dispose();
   }
 
-  void _login() async {
+  void _goToDashboard() {
+    Navigator.of(context).pushReplacement(
+      PageRouteBuilder(
+        transitionDuration: const Duration(milliseconds: 500),
+        pageBuilder: (_, __, ___) => const DashboardScreen(),
+        transitionsBuilder: (_, animation, __, child) =>
+            FadeTransition(opacity: animation, child: child),
+      ),
+    );
+  }
+
+  void _showSnack(String message, {bool isError = false}) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message, style: GoogleFonts.inter()),
+        backgroundColor: isError ? AppTheme.criticalRed : AppTheme.primaryGreen,
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
+  }
+
+  Future<void> _login() async {
+    final bms = context.read<BmsProvider>();
+    if (!bms.isFirebaseReady) {
+      bms.enterDemoMode();
+      _goToDashboard();
+      return;
+    }
+
+    final email = _emailCtrl.text.trim();
+    final pass = _passCtrl.text;
+    if (email.isEmpty || pass.isEmpty) {
+      _showSnack('Enter your email and password.', isError: true);
+      return;
+    }
+
     setState(() => _isLoading = true);
-    await Future.delayed(const Duration(milliseconds: 1500));
-    if (mounted) {
-      Navigator.of(context).pushReplacement(
-        PageRouteBuilder(
-          transitionDuration: const Duration(milliseconds: 500),
-          pageBuilder: (_, __, ___) => const DashboardScreen(),
-          transitionsBuilder: (_, animation, __, child) =>
-              FadeTransition(opacity: animation, child: child),
+    final ok = await bms.signIn(email, pass);
+    if (!mounted) return;
+    setState(() => _isLoading = false);
+
+    if (ok) {
+      _goToDashboard();
+    } else {
+      _showSnack(bms.errorMessage ?? 'Sign in failed.', isError: true);
+    }
+  }
+
+  Future<void> _showCreateAccountDialog() async {
+    final bms = context.read<BmsProvider>();
+    if (!bms.isFirebaseReady) {
+      _showSnack('Firebase is not configured yet. Continuing in Demo Mode.');
+      bms.enterDemoMode();
+      _goToDashboard();
+      return;
+    }
+
+    final nameCtrl = TextEditingController();
+    final emailCtrl = TextEditingController(text: _emailCtrl.text.trim());
+    final passCtrl = TextEditingController();
+
+    final created = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Create BMS Account'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: nameCtrl,
+              decoration: const InputDecoration(labelText: 'Name'),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: emailCtrl,
+              keyboardType: TextInputType.emailAddress,
+              decoration: const InputDecoration(labelText: 'Email'),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: passCtrl,
+              obscureText: true,
+              decoration: const InputDecoration(labelText: 'Password (6+ chars)'),
+            ),
+          ],
         ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Create'),
+          ),
+        ],
+      ),
+    );
+
+    if (created == true && mounted) {
+      setState(() => _isLoading = true);
+      final ok = await bms.register(
+        emailCtrl.text.trim(),
+        passCtrl.text,
+        displayName: nameCtrl.text.trim(),
       );
+      if (!mounted) return;
+      setState(() => _isLoading = false);
+      if (ok) {
+        _goToDashboard();
+      } else {
+        _showSnack(bms.errorMessage ?? 'Registration failed.', isError: true);
+      }
+    }
+  }
+
+  Future<void> _forgotPassword() async {
+    final email = _emailCtrl.text.trim();
+    if (email.isEmpty) {
+      _showSnack('Enter your email address first.', isError: true);
+      return;
+    }
+    final err = await context.read<BmsProvider>().sendPasswordReset(email);
+    if (err == null) {
+      _showSnack('Password reset email sent to $email');
+    } else {
+      _showSnack(err, isError: true);
     }
   }
 
@@ -198,7 +316,7 @@ class _LoginScreenState extends State<LoginScreen>
                       ),
                     ),
                     TextButton(
-                      onPressed: () {},
+                      onPressed: _forgotPassword,
                       child: Text(
                         'Forgot Password?',
                         style: GoogleFonts.inter(
@@ -259,23 +377,29 @@ class _LoginScreenState extends State<LoginScreen>
                 ),
                 const SizedBox(height: 20),
 
-                // Google Login
+                // Google Login / Demo Fallback
                 SizedBox(
                   width: double.infinity,
                   height: 56,
                   child: OutlinedButton.icon(
-                    onPressed: () {},
+                    onPressed: () {
+                      context.read<BmsProvider>().enterDemoMode();
+                      _goToDashboard();
+                    },
                     style: OutlinedButton.styleFrom(
                       side: BorderSide(
                           color: subtextColor.withOpacity(0.3), width: 1.5),
                       shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(16)),
                     ),
-                    icon: _GoogleIcon(),
+                    icon: const Icon(Icons.bolt_rounded,
+                        color: AppTheme.primaryGreen),
                     label: Text(
-                      'Continue with Google',
+                      context.watch<BmsProvider>().isFirebaseReady
+                          ? 'Continue in Demo Mode'
+                          : 'Continue in Demo Mode (Firebase Pending)',
                       style: GoogleFonts.inter(
-                        fontSize: 15,
+                        fontSize: 14,
                         fontWeight: FontWeight.w600,
                         color: textColor,
                       ),
@@ -294,7 +418,7 @@ class _LoginScreenState extends State<LoginScreen>
                           fontSize: 14, color: subtextColor),
                     ),
                     GestureDetector(
-                      onTap: () {},
+                      onTap: _showCreateAccountDialog,
                       child: Text(
                         'Create Account',
                         style: GoogleFonts.inter(
@@ -333,44 +457,4 @@ class _FieldLabel extends StatelessWidget {
       ),
     );
   }
-}
-
-class _GoogleIcon extends StatelessWidget {
-  @override
-  Widget build(BuildContext context) {
-    return SizedBox(
-      width: 20,
-      height: 20,
-      child: CustomPaint(painter: _GooglePainter()),
-    );
-  }
-}
-
-class _GooglePainter extends CustomPainter {
-  @override
-  void paint(Canvas canvas, Size size) {
-    final c = Offset(size.width / 2, size.height / 2);
-    final r = size.width / 2;
-    // Simplified Google "G" icon
-    final colors = [
-      const Color(0xFF4285F4),
-      const Color(0xFF34A853),
-      const Color(0xFFFBBC05),
-      const Color(0xFFEA4335),
-    ];
-    for (int i = 0; i < 4; i++) {
-      final p = Paint()..color = colors[i];
-      canvas.drawArc(
-        Rect.fromCircle(center: c, radius: r),
-        (i * 90 - 45) * 3.14159 / 180,
-        90 * 3.14159 / 180,
-        true,
-        p,
-      );
-    }
-    canvas.drawCircle(c, r * 0.6, Paint()..color = Colors.white);
-  }
-
-  @override
-  bool shouldRepaint(_) => false;
 }

@@ -1,5 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:intl/intl.dart';
+import 'package:provider/provider.dart';
+import '../models/bms_models.dart';
+import '../providers/bms_provider.dart';
 import '../theme/app_theme.dart';
 import '../widgets/common_widgets.dart';
 
@@ -18,6 +22,27 @@ class _HistoryScreenState extends State<HistoryScreen> {
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final textColor = isDark ? Colors.white : AppTheme.textPrimaryLight;
+    final bms = context.watch<BmsProvider>();
+    final allCycles = bms.cycles;
+    final filtered = _selectedType == 0
+        ? allCycles
+        : allCycles
+            .where((c) => c.type.toLowerCase() == types[_selectedType].toLowerCase())
+            .toList();
+
+    final avgTemp = allCycles.isEmpty
+        ? bms.device.avgTempC
+        : allCycles.map((c) => c.meanTempC).reduce((a, b) => a + b) /
+            allCycles.length;
+    final totalKwh =
+        allCycles.fold<double>(0, (sum, c) => sum + c.energyWh) / 1000.0;
+
+    final grouped = <String, List<BmsCycle>>{};
+    final dateFmt = DateFormat('EEE, MMM d');
+    for (final c in filtered) {
+      final key = dateFmt.format(c.endedAt);
+      grouped.putIfAbsent(key, () => []).add(c);
+    }
 
     return Scaffold(
       appBar: AppBar(
@@ -57,15 +82,23 @@ class _HistoryScreenState extends State<HistoryScreen> {
               children: [
                 Expanded(
                     child: _SummaryMini(
-                        'Avg Temp', '34.8°C', Icons.thermostat_rounded,
+                        'Avg Temp',
+                        '${avgTemp.toStringAsFixed(1)}°C',
+                        Icons.thermostat_rounded,
                         AppTheme.criticalRed)),
                 const SizedBox(width: 10),
                 Expanded(
-                    child: _SummaryMini('Energy', '42.1 kWh', Icons.bolt,
+                    child: _SummaryMini(
+                        'Energy',
+                        '${totalKwh.toStringAsFixed(2)} kWh',
+                        Icons.bolt,
                         AppTheme.primaryGreen)),
                 const SizedBox(width: 10),
                 Expanded(
-                    child: _SummaryMini('Sessions', '28', Icons.loop_rounded,
+                    child: _SummaryMini(
+                        'Sessions',
+                        '${allCycles.length}',
+                        Icons.loop_rounded,
                         AppTheme.electricBlue)),
               ],
             ),
@@ -112,75 +145,32 @@ class _HistoryScreenState extends State<HistoryScreen> {
 
           // Timeline List
           Expanded(
-            child: ListView(
-              padding: const EdgeInsets.symmetric(horizontal: 20),
-              children: [
-                _TimelineDay(
-                  date: 'Today, Aug 2',
-                  sessions: [
-                    _SessionData(
-                        type: 'Charging',
-                        start: '08:00 AM',
-                        end: '10:30 AM',
-                        energy: '12.4 kWh',
-                        tempAvg: '33.2°C',
-                        startSoc: 22,
-                        endSoc: 88),
-                    _SessionData(
-                        type: 'Discharging',
-                        start: '11:00 AM',
-                        end: '02:00 PM',
-                        energy: '8.1 kWh',
-                        tempAvg: '35.8°C',
-                        startSoc: 88,
-                        endSoc: 52),
-                  ],
-                ),
-                _TimelineDay(
-                  date: 'Yesterday, Aug 1',
-                  sessions: [
-                    _SessionData(
-                        type: 'Charging',
-                        start: '06:30 AM',
-                        end: '09:00 AM',
-                        energy: '11.8 kWh',
-                        tempAvg: '32.5°C',
-                        startSoc: 15,
-                        endSoc: 100),
-                    _SessionData(
-                        type: 'Discharging',
-                        start: '09:30 AM',
-                        end: '05:00 PM',
-                        energy: '18.2 kWh',
-                        tempAvg: '38.4°C',
-                        startSoc: 100,
-                        endSoc: 18),
-                    _SessionData(
-                        type: 'Charging',
-                        start: '07:00 PM',
-                        end: '10:00 PM',
-                        energy: '9.5 kWh',
-                        tempAvg: '31.2°C',
-                        startSoc: 18,
-                        endSoc: 78),
-                  ],
-                ),
-                _TimelineDay(
-                  date: 'Jul 31',
-                  sessions: [
-                    _SessionData(
-                        type: 'Discharging',
-                        start: '08:00 AM',
-                        end: '06:00 PM',
-                        energy: '21.3 kWh',
-                        tempAvg: '36.1°C',
-                        startSoc: 95,
-                        endSoc: 12),
-                  ],
-                ),
-                const SizedBox(height: 20),
-              ],
-            ),
+            child: filtered.isEmpty
+                ? Center(
+                    child: Text('No cycles logged yet',
+                        style: GoogleFonts.inter(color: Colors.grey)),
+                  )
+                : ListView(
+                    padding: const EdgeInsets.symmetric(horizontal: 20),
+                    children: [
+                      ...grouped.entries.map((entry) => _TimelineDay(
+                            date: entry.key,
+                            sessions: entry.value.map((c) {
+                              final timeFmt = DateFormat('hh:mm a');
+                              return _SessionData(
+                                type: c.type,
+                                start: timeFmt.format(c.startedAt),
+                                end: timeFmt.format(c.endedAt),
+                                energy: '${c.energyWh.toStringAsFixed(1)} Wh',
+                                tempAvg: '${c.meanTempC.toStringAsFixed(1)}°C',
+                                startSoc: c.startSoc.round(),
+                                endSoc: c.endSoc.round(),
+                              );
+                            }).toList(),
+                          )),
+                      const SizedBox(height: 20),
+                    ],
+                  ),
           ),
         ],
       ),

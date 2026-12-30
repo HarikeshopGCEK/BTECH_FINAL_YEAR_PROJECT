@@ -1,5 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:provider/provider.dart';
+import '../models/bms_models.dart';
+import '../providers/bms_provider.dart';
 import '../theme/app_theme.dart';
 import '../widgets/common_widgets.dart';
 
@@ -50,9 +53,16 @@ class _AlertsScreenState extends State<AlertsScreen>
             : null,
         actions: [
           IconButton(
-            icon: Icon(Icons.done_all_rounded, color: AppTheme.primaryGreen),
-            onPressed: () {},
-            tooltip: 'Mark All Read',
+            icon: const Icon(Icons.done_all_rounded, color: AppTheme.primaryGreen),
+            onPressed: () async {
+              await context.read<BmsProvider>().markAllAlertsResolved();
+              if (context.mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('All alerts marked resolved')),
+                );
+              }
+            },
+            tooltip: 'Mark All Resolved',
           ),
         ],
         bottom: TabBar(
@@ -91,73 +101,12 @@ class _AlertsList extends StatelessWidget {
 
   const _AlertsList({this.filter});
 
-  List<Map<String, dynamic>> get _allAlerts => [
-        {
-          'title': 'High Temperature',
-          'desc': 'Cell 3 temperature exceeded 45°C threshold',
-          'time': 'Today, 02:14 PM',
-          'severity': AlertSeverity.warning,
-          'resolved': false,
-        },
-        {
-          'title': 'Short Circuit Detected',
-          'desc': 'Momentary short circuit on Pack A, auto-isolated',
-          'time': 'Today, 11:32 AM',
-          'severity': AlertSeverity.critical,
-          'resolved': true,
-        },
-        {
-          'title': 'Over Current',
-          'desc': 'Current exceeded 20A limit. Load reduced automatically.',
-          'time': 'Today, 09:18 AM',
-          'severity': AlertSeverity.critical,
-          'resolved': true,
-        },
-        {
-          'title': 'Cell Imbalance',
-          'desc': 'Voltage difference between cells > 50mV',
-          'time': 'Yesterday, 08:45 PM',
-          'severity': AlertSeverity.info,
-          'resolved': true,
-        },
-        {
-          'title': 'Battery Full',
-          'desc': 'SOC reached 100%. Charging stopped automatically.',
-          'time': 'Yesterday, 04:20 PM',
-          'severity': AlertSeverity.success,
-          'resolved': true,
-        },
-        {
-          'title': 'Low Battery Warning',
-          'desc': 'SOC dropped below 20%. Please connect charger.',
-          'time': 'Yesterday, 10:05 AM',
-          'severity': AlertSeverity.warning,
-          'resolved': true,
-        },
-        {
-          'title': 'Firmware Updated',
-          'desc': 'BMS firmware v2.4.1 installed successfully',
-          'time': '2 days ago',
-          'severity': AlertSeverity.info,
-          'resolved': true,
-        },
-        {
-          'title': 'Thermal Spike',
-          'desc': 'Pack temperature spiked to 48°C during fast charge',
-          'time': '3 days ago',
-          'severity': AlertSeverity.critical,
-          'resolved': true,
-        },
-      ];
-
-  List<Map<String, dynamic>> get _filtered {
-    if (filter == null) return _allAlerts;
-    return _allAlerts.where((a) => a['severity'] == filter).toList();
-  }
-
   @override
   Widget build(BuildContext context) {
-    final alerts = _filtered;
+    final bms = context.watch<BmsProvider>();
+    final alerts = filter == null
+        ? bms.alerts
+        : bms.alerts.where((a) => a.severity == filter).toList();
     if (alerts.isEmpty) {
       return Center(
         child: Column(
@@ -181,12 +130,15 @@ class _AlertsList extends StatelessWidget {
       itemCount: alerts.length,
       itemBuilder: (_, i) {
         final a = alerts[i];
-        return AlertTile(
-          title: a['title'],
-          description: a['desc'],
-          time: a['time'],
-          severity: a['severity'],
-          resolved: a['resolved'],
+        return GestureDetector(
+          onTap: a.resolved ? null : () => bms.resolveAlert(a.id),
+          child: AlertTile(
+            title: a.title,
+            description: a.description,
+            time: formatRelativeTime(a.createdAt),
+            severity: a.severity,
+            resolved: a.resolved,
+          ),
         );
       },
     );

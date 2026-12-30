@@ -1,23 +1,58 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
-import '../theme/app_theme.dart';
+import '../providers/bms_provider.dart';
 import '../providers/theme_provider.dart';
+import '../theme/app_theme.dart';
 import '../widgets/common_widgets.dart';
-import 'device_pairing_screen.dart';
-import 'ota_screen.dart';
 import 'battery_health_report_screen.dart';
+import 'device_pairing_screen.dart';
 import 'history_screen.dart';
 import 'login_screen.dart';
+import 'ota_screen.dart';
 
 class SettingsScreen extends StatelessWidget {
   const SettingsScreen({super.key});
+
+  Future<void> _showDeviceIdDialog(BuildContext context, BmsProvider bms) async {
+    final ctrl = TextEditingController(text: bms.activeDeviceId);
+    final updated = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Firestore Device ID'),
+        content: TextField(
+          controller: ctrl,
+          decoration: const InputDecoration(
+            labelText: 'Document ID in devices/{deviceId}',
+            hintText: 'ups-bms-01',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+    if (updated != null && updated.isNotEmpty) {
+      await bms.setActiveDeviceId(updated);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final textColor = isDark ? Colors.white : AppTheme.textPrimaryLight;
     final themeProvider = Provider.of<ThemeProvider>(context);
+    final bms = context.watch<BmsProvider>();
+    final userEmail = bms.currentUser?.email ?? 'demo@smartbms.local';
+    final userName = bms.currentUser?.displayName ??
+        (bms.isDemoMode ? 'Demo Mode' : userEmail.split('@').first);
 
     return Scaffold(
       appBar: AppBar(
@@ -56,12 +91,12 @@ class SettingsScreen extends StatelessWidget {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text('Harikesh S',
+                        Text(userName,
                             style: GoogleFonts.inter(
                                 fontSize: 17,
                                 fontWeight: FontWeight.w700,
                                 color: textColor)),
-                        Text('harikesh@gcek.ac.in',
+                        Text(userEmail,
                             style: GoogleFonts.inter(
                                 fontSize: 13,
                                 color: isDark
@@ -72,14 +107,22 @@ class SettingsScreen extends StatelessWidget {
                           padding: const EdgeInsets.symmetric(
                               horizontal: 8, vertical: 2),
                           decoration: BoxDecoration(
-                            color: AppTheme.primaryGreen.withOpacity(0.12),
+                            color: (bms.isDemoMode
+                                    ? AppTheme.warningOrange
+                                    : AppTheme.primaryGreen)
+                                .withOpacity(0.12),
                             borderRadius: BorderRadius.circular(20),
                           ),
-                          child: Text('Admin',
+                          child: Text(
+                              bms.isDemoMode
+                                  ? 'Demo Mode (Firebase Pending)'
+                                  : 'Firebase Connected',
                               style: GoogleFonts.inter(
                                   fontSize: 11,
                                   fontWeight: FontWeight.w600,
-                                  color: AppTheme.primaryGreen)),
+                                  color: bms.isDemoMode
+                                      ? AppTheme.warningOrange
+                                      : AppTheme.primaryGreen)),
                         ),
                       ],
                     ),
@@ -94,17 +137,26 @@ class SettingsScreen extends StatelessWidget {
             const SizedBox(height: 24),
 
             // Connected Device
-            _SectionLabel('Device'),
+            const _SectionLabel('Device'),
+            _SettingsTile(
+              icon: Icons.cloud_queue_rounded,
+              iconColor: AppTheme.primaryGreen,
+              title: 'Firestore Device ID',
+              subtitle: 'devices/${bms.activeDeviceId}',
+              onTap: () => _showDeviceIdDialog(context, bms),
+            ),
             _SettingsTile(
               icon: Icons.bluetooth_rounded,
               iconColor: AppTheme.electricBlue,
               title: 'Connected Device',
-              subtitle: 'SmartBMS-001 • Connected',
+              subtitle: '${bms.device.name} • ${bms.device.isOnline ? "Online" : "Offline"}',
               trailing: Container(
                   width: 8,
                   height: 8,
-                  decoration: const BoxDecoration(
-                      color: AppTheme.primaryGreen,
+                  decoration: BoxDecoration(
+                      color: bms.device.isOnline
+                          ? AppTheme.primaryGreen
+                          : AppTheme.criticalRed,
                       shape: BoxShape.circle)),
               onTap: () => Navigator.push(context,
                   MaterialPageRoute(builder: (_) => const DevicePairingScreen())),
@@ -167,8 +219,8 @@ class SettingsScreen extends StatelessWidget {
                     icon: Icons.sync_rounded,
                     iconColor: AppTheme.electricBlue,
                     title: 'Firebase Sync',
-                    value: true,
-                    onChanged: (_) {},
+                    value: bms.firebaseSyncEnabled,
+                    onChanged: (v) => bms.setFirebaseSyncEnabled(v),
                   ),
                 ],
               ),
@@ -210,10 +262,14 @@ class SettingsScreen extends StatelessWidget {
             SizedBox(
               width: double.infinity,
               child: OutlinedButton.icon(
-                onPressed: () => Navigator.of(context).pushAndRemoveUntil(
-                  MaterialPageRoute(builder: (_) => const LoginScreen()),
-                  (_) => false,
-                ),
+                onPressed: () async {
+                  await bms.signOut();
+                  if (!context.mounted) return;
+                  Navigator.of(context).pushAndRemoveUntil(
+                    MaterialPageRoute(builder: (_) => const LoginScreen()),
+                    (_) => false,
+                  );
+                },
                 style: OutlinedButton.styleFrom(
                   side: const BorderSide(color: AppTheme.criticalRed),
                   padding: const EdgeInsets.symmetric(vertical: 14),

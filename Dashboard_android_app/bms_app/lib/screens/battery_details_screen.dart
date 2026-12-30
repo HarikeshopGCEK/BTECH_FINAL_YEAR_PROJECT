@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:provider/provider.dart';
+import '../providers/bms_provider.dart';
 import '../theme/app_theme.dart';
 import '../widgets/common_widgets.dart';
 
@@ -10,6 +12,8 @@ class BatteryDetailsScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final textColor = isDark ? Colors.white : AppTheme.textPrimaryLight;
+    final bms = context.watch<BmsProvider>();
+    final device = bms.device;
 
     return Scaffold(
       appBar: AppBar(
@@ -20,8 +24,16 @@ class BatteryDetailsScreen extends StatelessWidget {
         ),
         actions: [
           IconButton(
-            icon: Icon(Icons.refresh_rounded, color: AppTheme.primaryGreen),
-            onPressed: () {},
+            icon: const Icon(Icons.refresh_rounded, color: AppTheme.primaryGreen),
+            onPressed: () {
+              bms.refreshStreams();
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(
+                  content: Text('Telemetry refreshed'),
+                  duration: Duration(seconds: 1),
+                ),
+              );
+            },
           ),
         ],
       ),
@@ -31,69 +43,86 @@ class BatteryDetailsScreen extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             // Pack Information
-            SectionHeader(title: 'Pack Information'),
+            const SectionHeader(title: 'Pack Information'),
             const SizedBox(height: 14),
             BmsCard(
               child: Column(
                 children: [
                   _PackInfoRow(
-                      'Voltage', '48.6 V', Icons.electric_bolt,
+                      'Voltage',
+                      '${device.packVoltageV.toStringAsFixed(2)} V',
+                      Icons.electric_bolt,
                       AppTheme.electricBlue),
                   const Divider(height: 24),
                   _PackInfoRow(
-                      'Current', '12.4 A', Icons.compress_rounded,
+                      'Current',
+                      '${device.currentA.toStringAsFixed(2)} A',
+                      Icons.compress_rounded,
                       AppTheme.primaryGreen),
                   const Divider(height: 24),
                   _PackInfoRow(
-                      'Power', '602 W', Icons.power_rounded,
+                      'Power',
+                      '${device.powerW.toStringAsFixed(1)} W',
+                      Icons.power_rounded,
                       AppTheme.warningOrange),
                   const Divider(height: 24),
                   _PackInfoRow(
-                      'Temperature', '36.2 °C', Icons.thermostat_rounded,
+                      'Temperature',
+                      '${device.avgTempC.toStringAsFixed(1)} °C',
+                      Icons.thermostat_rounded,
                       AppTheme.criticalRed),
                   const Divider(height: 24),
                   _PackInfoRow(
-                      'Capacity', '100 Ah', Icons.battery_full_rounded,
+                      'Capacity',
+                      '${device.capacityAh.toStringAsFixed(1)} Ah',
+                      Icons.battery_full_rounded,
                       AppTheme.primaryGreen),
                   const Divider(height: 24),
                   _PackInfoRow(
-                      'Cycle Count', '142', Icons.loop_rounded,
+                      'Cycle Count',
+                      '${device.cycleAge}',
+                      Icons.loop_rounded,
                       AppTheme.electricBlue),
                   const Divider(height: 24),
                   _PackInfoRow(
-                      'Chemistry', 'LiFePO₄', Icons.science_outlined,
+                      'Chemistry',
+                      device.chemistry,
+                      Icons.science_outlined,
                       Colors.purple),
                 ],
               ),
             ),
             const SizedBox(height: 24),
 
-            // Individual Cell Monitoring
-            SectionHeader(title: 'Individual Cell Monitoring'),
+            // Individual Cell Monitoring (3S or dynamic cell count from Firestore)
+            const SectionHeader(title: 'Individual Cell Monitoring'),
             const SizedBox(height: 14),
 
-            GridView.count(
-              crossAxisCount: 2,
-              shrinkWrap: true,
-              physics: const NeverScrollableScrollPhysics(),
-              mainAxisSpacing: 12,
-              crossAxisSpacing: 12,
-              childAspectRatio: 1.3,
-              children: [
-                _CellCard(
-                    number: 1, voltage: 3.21, temp: 35.1, status: 'Normal'),
-                _CellCard(
-                    number: 2, voltage: 3.18, temp: 36.8, status: 'Warning'),
-                _CellCard(
-                    number: 3, voltage: 3.22, temp: 37.2, status: 'Normal'),
-                _CellCard(
-                    number: 4, voltage: 3.20, temp: 35.9, status: 'Normal'),
-              ],
-            ),
+            if (device.cells.isEmpty)
+              const BmsCard(
+                child: Text('Waiting for cell telemetry from BMS...'),
+              )
+            else
+              GridView.count(
+                crossAxisCount: 2,
+                shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                mainAxisSpacing: 12,
+                crossAxisSpacing: 12,
+                childAspectRatio: 1.3,
+                children: device.cells
+                    .map((cell) => _CellCard(
+                          number: cell.id,
+                          voltage: cell.voltageV,
+                          temp: cell.tempC,
+                          status: cell.status,
+                        ))
+                    .toList(),
+              ),
             const SizedBox(height: 24),
 
             // Cell Balancing
-            SectionHeader(title: 'Cell Balancing'),
+            const SectionHeader(title: 'Cell Balancing'),
             const SizedBox(height: 14),
             BmsCard(
               child: Column(
@@ -111,45 +140,46 @@ class BatteryDetailsScreen extends StatelessWidget {
                         padding: const EdgeInsets.symmetric(
                             horizontal: 12, vertical: 4),
                         decoration: BoxDecoration(
-                          color: AppTheme.primaryGreen.withOpacity(0.12),
+                          color: (device.balancingActive
+                                  ? AppTheme.primaryGreen
+                                  : Colors.grey)
+                              .withOpacity(0.12),
                           borderRadius: BorderRadius.circular(20),
                         ),
-                        child: Text('Active',
+                        child: Text(
+                            device.balancingActive
+                                ? 'Active (Δ${device.cellVoltageSpreadMv.toStringAsFixed(0)} mV)'
+                                : 'Balanced',
                             style: GoogleFonts.inter(
                                 fontSize: 12,
                                 fontWeight: FontWeight.w600,
-                                color: AppTheme.primaryGreen)),
+                                color: device.balancingActive
+                                    ? AppTheme.primaryGreen
+                                    : Colors.grey)),
                       ),
                     ],
                   ),
                   const SizedBox(height: 20),
-                  const LabeledProgressBar(
-                    label: 'Cell 1',
-                    value: 0.82,
-                    color: AppTheme.primaryGreen,
-                    displayValue: '3.21 V',
-                  ),
-                  const SizedBox(height: 14),
-                  const LabeledProgressBar(
-                    label: 'Cell 2',
-                    value: 0.78,
-                    color: AppTheme.warningOrange,
-                    displayValue: '3.18 V',
-                  ),
-                  const SizedBox(height: 14),
-                  const LabeledProgressBar(
-                    label: 'Cell 3',
-                    value: 0.83,
-                    color: AppTheme.primaryGreen,
-                    displayValue: '3.22 V',
-                  ),
-                  const SizedBox(height: 14),
-                  const LabeledProgressBar(
-                    label: 'Cell 4',
-                    value: 0.80,
-                    color: AppTheme.primaryGreen,
-                    displayValue: '3.20 V',
-                  ),
+                  ...device.cells.asMap().entries.map((entry) {
+                    final cell = entry.value;
+                    final barVal = ((cell.voltageV - 2.8) / (4.2 - 2.8))
+                        .clamp(0.0, 1.0);
+                    final color = cell.status == 'Critical'
+                        ? AppTheme.criticalRed
+                        : cell.status == 'Warning'
+                            ? AppTheme.warningOrange
+                            : AppTheme.primaryGreen;
+                    return Padding(
+                      padding: EdgeInsets.only(
+                          bottom: entry.key == device.cells.length - 1 ? 0 : 14),
+                      child: LabeledProgressBar(
+                        label: 'Cell ${cell.id} (${cell.socPct.toStringAsFixed(0)}% SOC)',
+                        value: barVal,
+                        color: color,
+                        displayValue: '${cell.voltageV.toStringAsFixed(2)} V',
+                      ),
+                    );
+                  }),
                 ],
               ),
             ),

@@ -1,6 +1,9 @@
 import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:intl/intl.dart';
+import 'package:provider/provider.dart';
+import '../providers/bms_provider.dart';
 import '../theme/app_theme.dart';
 import '../widgets/common_widgets.dart';
 
@@ -11,6 +14,13 @@ class BatteryHealthReportScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final textColor = isDark ? Colors.white : AppTheme.textPrimaryLight;
+    final device = context.watch<BmsProvider>().device;
+    final score = (device.sohPct / 100.0).clamp(0.0, 1.0);
+    final capLoss = (100.0 - device.sohPct).clamp(0.0, 100.0);
+    final balancePct =
+        (100.0 - (device.cellVoltageSpreadMv / 2.0)).clamp(0.0, 100.0);
+    final thermalPct =
+        (100.0 - ((device.avgTempC - 25.0).abs() * 1.5)).clamp(0.0, 100.0);
 
     return Scaffold(
       appBar: AppBar(
@@ -56,7 +66,7 @@ class BatteryHealthReportScreen extends StatelessWidget {
                         Row(
                           crossAxisAlignment: CrossAxisAlignment.end,
                           children: [
-                            Text('94',
+                            Text('${device.sohPct.round()}',
                                 style: GoogleFonts.inter(
                                     fontSize: 56,
                                     fontWeight: FontWeight.w900,
@@ -78,21 +88,22 @@ class BatteryHealthReportScreen extends StatelessWidget {
                             color: AppTheme.primaryGreen.withOpacity(0.2),
                             borderRadius: BorderRadius.circular(20),
                           ),
-                          child: Text('Excellent Condition',
+                          child: Text('${device.healthLabel} Condition',
                               style: GoogleFonts.inter(
                                   fontSize: 13,
                                   fontWeight: FontWeight.w600,
                                   color: AppTheme.primaryGreen)),
                         ),
                         const SizedBox(height: 16),
-                        Text('Generated: Aug 2, 2026',
+                        Text(
+                            'Generated: ${DateFormat('MMM d, yyyy').format(device.updatedAt)}',
                             style: GoogleFonts.inter(
                                 fontSize: 12,
                                 color: Colors.white.withOpacity(0.4))),
                       ],
                     ),
                   ),
-                  _ScoreGauge(score: 0.94),
+                  _ScoreGauge(score: score),
                 ],
               ),
             ),
@@ -108,28 +119,28 @@ class BatteryHealthReportScreen extends StatelessWidget {
               mainAxisSpacing: 12,
               crossAxisSpacing: 12,
               childAspectRatio: 1.3,
-              children: const [
+              children: [
                 StatCard(
-                    label: 'Estimated Life',
-                    value: '18',
-                    unit: 'months',
+                    label: 'Estimated RUL',
+                    value: '${device.rulCycles.round()}',
+                    unit: 'cycles',
                     icon: Icons.schedule_rounded,
                     iconColor: AppTheme.electricBlue),
                 StatCard(
                     label: 'Cycle Count',
-                    value: '142',
+                    value: '${device.cycleAge}',
                     unit: 'cycles',
                     icon: Icons.loop_rounded,
                     iconColor: AppTheme.primaryGreen),
                 StatCard(
                     label: 'Capacity Loss',
-                    value: '5.8',
+                    value: capLoss.toStringAsFixed(1),
                     unit: '%',
                     icon: Icons.trending_down_rounded,
                     iconColor: AppTheme.warningOrange),
                 StatCard(
                     label: 'SOH',
-                    value: '94.2',
+                    value: device.sohPct.toStringAsFixed(1),
                     unit: '%',
                     icon: Icons.health_and_safety_outlined,
                     iconColor: AppTheme.primaryGreen),
@@ -138,44 +149,37 @@ class BatteryHealthReportScreen extends StatelessWidget {
             const SizedBox(height: 20),
 
             // Health Breakdown
-            SectionHeader(title: 'Health Breakdown'),
+            const SectionHeader(title: 'Health Breakdown'),
             const SizedBox(height: 14),
             BmsCard(
               child: Column(
                 children: [
-                  const LabeledProgressBar(
+                  LabeledProgressBar(
                     label: 'Capacity Retention',
-                    value: 0.942,
+                    value: score,
                     color: AppTheme.primaryGreen,
-                    displayValue: '94.2%',
-                  ),
-                  const SizedBox(height: 16),
-                  const LabeledProgressBar(
-                    label: 'Internal Resistance',
-                    value: 0.88,
-                    color: AppTheme.electricBlue,
-                    displayValue: '88/100',
-                  ),
-                  const SizedBox(height: 16),
-                  const LabeledProgressBar(
-                    label: 'Cell Balance',
-                    value: 0.91,
-                    color: AppTheme.primaryGreen,
-                    displayValue: '91%',
-                  ),
-                  const SizedBox(height: 16),
-                  const LabeledProgressBar(
-                    label: 'Thermal Health',
-                    value: 0.96,
-                    color: AppTheme.primaryGreen,
-                    displayValue: '96%',
+                    displayValue: '${device.sohPct.toStringAsFixed(1)}%',
                   ),
                   const SizedBox(height: 16),
                   LabeledProgressBar(
-                    label: 'Charge Acceptance',
-                    value: 0.78,
-                    color: AppTheme.warningOrange,
-                    displayValue: '78%',
+                    label: 'Cell Balance',
+                    value: balancePct / 100.0,
+                    color: AppTheme.primaryGreen,
+                    displayValue: '${balancePct.round()}%',
+                  ),
+                  const SizedBox(height: 16),
+                  LabeledProgressBar(
+                    label: 'Thermal Health',
+                    value: thermalPct / 100.0,
+                    color: AppTheme.primaryGreen,
+                    displayValue: '${thermalPct.round()}%',
+                  ),
+                  const SizedBox(height: 16),
+                  LabeledProgressBar(
+                    label: 'State of Charge',
+                    value: (device.socPct / 100.0).clamp(0.0, 1.0),
+                    color: AppTheme.electricBlue,
+                    displayValue: '${device.socPct.toStringAsFixed(1)}%',
                   ),
                 ],
               ),
